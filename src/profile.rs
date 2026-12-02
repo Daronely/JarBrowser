@@ -1,6 +1,10 @@
 //! Profile & data management. All browser data lives in `C:\JarBrowser`
 //! (fallback: %LOCALAPPDATA%\JarBrowser). Each browser instance (exe name)
 //! gets its own folder under `profiles\<name>`.
+//!
+//! v2: passwords are DPAPI-encrypted per entry (like Chrome: a DPAPI blob +
+//! AES-GCM key sealed by CryptProtectData), a per-URL "never save" list, and
+//! per-site visit stats for the Site Data page.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +44,7 @@ pub const ENGINES: [(&str, &str, &str); 5] = [
     ("bing", "Bing", "https://www.bing.com/search?q="),
     ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
     ("youtube", "YouTube", "https://www.youtube.com/results?search_query="),
-    ("wikipedia", "Wikipedia", "https://fa.wikipedia.org/w/index.php?search="),
+    ("wikipedia", "Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
 ];
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -49,16 +53,31 @@ pub struct Config {
     pub created: u64,
     #[serde(default)]
     pub color: usize,
+    #[serde(default)]
+    pub homepage: String,
 }
 
+/// One saved login. `pass` holds a DPAPI blob (base64), never plaintext.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct VaultEntry {
     pub host: String,
     pub url: String,
     pub user: String,
-    pub pass: String,
+    /// base64(DPAPI(plaintext password)) — see vault.rs.
+    pub enc: String,
     pub title: String,
     pub created: u64,
+    #[serde(default)]
+    pub used: u64,
+}
+
+/// One visited site (for the Site Data page: cookies/sessions/stats).
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SiteEntry {
+    pub host: String,
+    pub visits: u64,
+    pub first: u64,
+    pub last: u64,
 }
 
 /// One browser instance discovered on disk.
@@ -171,6 +190,7 @@ impl Profile {
                 engine: "google".into(),
                 created: now(),
                 color: rand_color(),
+                homepage: String::new(),
             };
             let _ = p.save_config(&cfg);
             p.color = cfg.color;
@@ -311,6 +331,86 @@ impl Profile {
         v.into_iter().find(|e| e.host == host)
     }
 
+    // ---- never-save list ----
+
+    fn neversave_file(&self) -> PathBuf {
+        self.data_dir.join("neversave.json")
+    }
+
+    pub fn never_save(&self) -> Vec<String> {
+        match fs::read_to_string(self.neversave_file()) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn never_save_add(&self, host: &str) {
+        if host.is_empty() {
+            return;
+        }
+        let mut v = self.never_save();
+        if !v.iter().any(|h| h == host) {
+            v.push(host.into());
+            let j = serde_json::to_string_pretty(&v).unwrap_or_default();
+            let _ = atomic_write(&self.neversave_file(), j);
+        }
+    }
+
+    pub fn never_save_clear(&self) {
+        let _ = atomic_write(&self.neversave_file(), "[]".into());
+    }
+
+    pub fn is_never_save(&self, url: &str) -> bool {
+        let host = host_of(url);
+        let v = self.never_save();
+        v.iter().any(|h| *h == host)
+    }
+
+    // ---- site stats ----
+
+    fn sites_file(&self) -> PathBuf {
+        self.data_dir.join("sites.json")
+    }
+
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        match fs::read_to_string(self.sites_file()) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn site_touch(&self, url: &str) {
+        let host = host_of(url);
+        if host.is_empty() || host == "jarbrowser.internal" {
+            return;
+        }
+        let mut v = self.sites();
+        match v.iter_mut().find(|s| s.host == host) {
+            Some(s) => {
+                s.visits += 1;
+                s.last = now();
+            }
+            None => v.push(SiteEntry {
+                host,
+                visits: 1,
+                first: now(),
+                last: now(),
+            }),
+        }
+        // keep the file bounded
+        v.sort_by(|a, b| b.last.cmp(&a.last));
+        v.truncate(400);
+        let j = serde_json::to_string_pretty(&v).unwrap_or_default();
+        let _ = atomic_write(&self.sites_file(), j);
+    }
+
+    pub fn site_remove(&self, host: &str) {
+        let mut v = self.sites();
+        v.retain(|s| s.host != host);
+        let j = serde_json::to_string_pretty(&v).unwrap_or_default();
+        let _ = atomic_write(&self.sites_file(), j);
+    }
+
     // ---- misc ----
 
     /// 32x32 RGBA for the current color, for the taskbar/window icon.
@@ -394,9 +494,9 @@ pub fn classify_input(s: &str) -> Target {
     let looks_domain = {
         let no_space = !t.contains(char::is_whitespace);
         let has_dot = t.contains('.');
-        let ascii = t.chars().all(|c| {
-            c.is_ascii_alphanumeric() || "._-:%/?=&#".contains(c)
-        });
+        let ascii = t
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-:%/?=&#".contains(c));
         no_space && has_dot && ascii
     };
     if looks_domain {
@@ -412,11 +512,7 @@ pub fn search_url(engine: &str, q: &str) -> String {
         .find(|(k, _, _)| *k == engine)
         .map(|(_, _, u)| *u)
         .unwrap_or(ENGINES[0].2);
-    format!(
-        "{}{}",
-        base,
-        url_encode(q)
-    )
+    format!("{}{}", base, url_encode(q))
 }
 
 /// Percent-encode for a query string (spaces -> '+').
@@ -440,4 +536,27 @@ pub fn atomic_write(path: &Path, content: String) -> Result<(), String> {
     fs::write(&tmp, content).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host_of("https://www.example.com/x?y=1"), "example.com");
+        assert_eq!(host_of("http://Example.org:8080/"), "example.org");
+        assert_eq!(host_of("about:blank"), "about");
+    }
+
+    #[test]
+    fn classify() {
+        assert!(matches!(classify_input("google.com"), Target::Url(_)));
+        assert!(matches!(classify_input("hello world"), Target::Search(_)));
+        assert!(matches!(
+            classify_input("how do cats purr"),
+            Target::Search(_)
+        ));
+        assert!(matches!(classify_input("localhost:3000"), Target::Url(_)));
+    }
 }
