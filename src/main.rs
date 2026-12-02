@@ -68,6 +68,8 @@ use tao::window::{Icon, Window, WindowBuilder, WindowId};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, http::Request};
 
 mod loader;
+#[cfg(windows)]
+mod win_icon;
 
 /// Height of the chrome (tab strip + toolbar) strip, logical px.
 const CHROME_H: f64 = 96.0;
@@ -535,6 +537,7 @@ fn open_browser(
             size: LogicalSize::new(1220.0, CHROME_H).into(),
         })
         .with_html(ui::chrome_page(app))
+        .with_initialization_script(ui::USER_JS)
         .with_ipc_handler(move |req: Request<String>| {
             let _ = p.send_event(UserEvent::ChromeMsg(wid, req.body().to_string()));
         })
@@ -571,7 +574,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
         // ---- launcher actions ----
         "create" => match jbl::create_instance(app, None, None) {
             Ok(inst) => {
-                reload_launcher_or_panel(app, w);
+                reload_launcher(app, w);
                 toast(&w.chrome, &format!("{} created — launch it from the list", inst.name), true);
             }
             Err(e) => toast(&w.chrome, &e, false),
@@ -584,7 +587,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             let name = str_of("name");
             match jbl::delete_instance(app, name) {
                 Ok(()) => {
-                    reload_launcher_or_panel(app, w);
+                    reload_launcher(app, w);
                     toast(&w.chrome, &format!("Deleted {} and its data", name), true);
                 }
                 Err(e) => toast(&w.chrome, &e, false),
@@ -600,7 +603,29 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             let _ = std::fs::create_dir_all(&dir);
             open_folder(&dir);
         }
-        "refresh" => reload_launcher_or_panel(app, w),
+        "refresh" => reload_launcher(app, w),
+        "rename" => {
+            let old = str_of("name");
+            let new = str_of("newname");
+            match jbl::rename_instance(app, old, new, &icon_swapper) {
+                Ok(renamed) => {
+                    reload_launcher(app, w);
+                    toast(&w.chrome, &format!("Renamed to {}", renamed), true);
+                }
+                Err(e) => toast(&w.chrome, &e, false),
+            }
+        }
+        "setcolor" => {
+            let name = str_of("name");
+            let color = v.get("color").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
+            match jbl::set_instance_color(app, name, color, &icon_swapper) {
+                Ok(()) => {
+                    reload_launcher(app, w);
+                    toast(&w.chrome, &format!("{} now has a new color", name), true);
+                }
+                Err(e) => toast(&w.chrome, &e, false),
+            }
+        }
 
         // ---- navigation ----
         "navigate" => {
@@ -655,11 +680,6 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
         }
 
         // ---- internal pages ----
-        "panel" => {
-            if !w.is_launcher {
-                w.render_internal(app, ui::launcher_page(app), "Control Panel");
-            }
-        }
         "vault" => {
             w.render_internal(app, ui::vault_page(app), "Passwords");
         }
@@ -673,7 +693,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
         "engine" => {
             app.set_engine(str_of("engine"));
             if w.is_launcher {
-                reload_launcher_or_panel(app, w);
+                reload_launcher(app, w);
             } else if w.tabs.get(w.active).map(|t| t.url.is_empty()).unwrap_or(false) {
                 w.render_internal(app, ui::newtab_page(app), "New Tab");
             }
@@ -759,20 +779,20 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
     }
 }
 
-fn reload_launcher_or_panel(app: &jbl::App, w: &mut Win) {
-    let html = ui::launcher_page(app);
-    if w.is_launcher {
-        let _ = w.chrome.load_html(&html);
-        eval(
-            &w.chrome,
-            &format!(
-                "if(window.JarBrowser)JarBrowser.setIdentity({});",
-                app_identity(app)
-            ),
-        );
-    } else {
-        w.render_internal(app, html, "Control Panel");
+fn reload_launcher(app: &jbl::App, w: &mut Win) {
+    // only the launcher window ever reloads its own page
+    if !w.is_launcher {
+        return;
     }
+    let html = ui::launcher_page(app);
+    let _ = w.chrome.load_html(&html);
+    eval(
+        &w.chrome,
+        &format!(
+            "if(window.JarBrowser)JarBrowser.setIdentity({});",
+            app_identity(app)
+        ),
+    );
 }
 
 fn collect_cookies(w: &Win) -> Vec<(String, String, bool)> {
@@ -843,7 +863,7 @@ fn tab_msg(
             let _ = w.tabs[idx].wv.load_html(&ui::newtab_page(app));
             return;
         }
-        "vault" | "settings" | "sitedata" | "panel" | "home" | "clearcookies" | "clearsite"
+        "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
         | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwdreveal" | "pwddel" => {
             let w = wins.get_mut(&wid).unwrap();
             let proxy = current_proxy();
@@ -919,6 +939,18 @@ fn tab_msg(
 }
 
 // ---------------------------------------------------------------- win32 helpers
+
+fn icon_swapper(path: &std::path::Path, color: usize) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::win_icon::swap_icon(path, color)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, color);
+        Ok(())
+    }
+}
 
 fn open_folder(path: &std::path::Path) {
     use windows::core::PCWSTR;

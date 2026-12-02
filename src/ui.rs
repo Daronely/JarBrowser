@@ -129,6 +129,37 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
     )
 }
 
+fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
+<style>
+@font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
+:root {{
+  --jb:{a}; --ink:#e6edf3; --sub:#8b98ab; --line:#1e2530; --bg:#0d1117; --card:#11161f;
+  --radius:16px;
+}}
+* {{ box-sizing:border-box; }}
+html,body {{ margin:0; padding:0; }}
+body {{
+  font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
+  color:var(--ink); background:var(--bg);
+  -webkit-font-smoothing:antialiased; font-size:15px; line-height:1.55;
+  background-image:radial-gradient(900px 380px at 20% -10%, color-mix(in srgb,{a} 7%,transparent), transparent),
+                   radial-gradient(700px 320px at 90% 0%, rgba(56,68,88,.16), transparent);
+  background-attachment:fixed;
+}}
+h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
+code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padding:1px 6px; border-radius:6px; font-size:.85em; }}
+::selection {{ background:color-mix(in srgb,{a} 40%,transparent); }}
+{extra}
+</style></head><body>"#,
+        esc(title),
+        FONT_B64,
+        a = accent,
+        extra = extra,
+    )
+}
+
 fn identity_js(app: &jbl::App) -> String {
     format!(
         "JarBrowser.setIdentity({{name:{},colorHex:{},colorIdx:{},profile:{},isLauncher:{}}});",
@@ -160,156 +191,233 @@ fn ago(ts: u64) -> String {
 
 // ================================================================ LAUNCHER
 
-/// The launcher / control panel page — the main window of JarBrowser.exe.
+/// The launcher page — a dark, app-style manager for the user's browsers.
+/// Grid of cards (one per browser exe): dblclick to launch, inline rename,
+/// 16-color picker, delete. Search filters live. No "Open" and no launcher
+/// self-row: the launcher is only the launcher.
 pub fn launcher_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
-    let instances = jbl::list_instances(app);
-    let vault_n = app.vault().len();
-    let sites_n = app.sites().len();
+    let instances: Vec<jbl::InstanceInfo> = jbl::list_instances(app)
+        .into_iter()
+        .filter(|i| !i.name.eq_ignore_ascii_case(&app.name))
+        .collect();
+    let total_vault: usize = instances
+        .iter()
+        .map(|i| {
+            jbl::App::init(i.exe_path.clone())
+                .vault()
+                .len()
+        })
+        .sum();
+    let _ = total_vault; // (kept light: stats row uses instance count only)
 
     let extra = r#"
-.wrap { max-width:980px; margin:0 auto; padding:34px 22px 40px; }
-/* hero */
-.hero { display:flex; align-items:center; justify-content:space-between; gap:20px;
-  padding:26px 30px; border-radius:22px; position:relative; overflow:hidden;
-  background:linear-gradient(120deg,#ffffff 55%, var(--jb-soft)); border:1px solid var(--line); }
-.hero::after { content:''; position:absolute; right:-70px; top:-90px; width:280px; height:280px;
-  border-radius:50%; background:radial-gradient(closest-side, color-mix(in srgb,var(--jb) 24%,transparent), transparent); }
-.hero-left { display:flex; align-items:center; gap:20px; z-index:1; }
-.hero .jar { filter:drop-shadow(0 12px 24px color-mix(in srgb,var(--jb) 45%,transparent)); }
-.hero h1 { font-size:27px; }
-.hero .sub { color:var(--sub); font-size:.9rem; margin:5px 0 0; }
-.create { z-index:1; padding:13px 22px; font-size:15px; border-radius:12px; }
+body { background:#0d1117; color:#e6edf3; }
+.wrap { max-width:1060px; margin:0 auto; padding:38px 26px 48px; }
+/* header */
+.top { display:flex; align-items:center; gap:14px; margin-bottom:34px; }
+.top .jar { filter:drop-shadow(0 8px 30px rgba(255,176,32,.35)); }
+.top h1 { font-size:24px; letter-spacing:-.02em; color:#f2f6fb; }
+.top .tag { margin-left:10px; font-size:.66rem; font-weight:700; letter-spacing:.09em;
+  color:#8b98ab; border:1px solid #2c3541; padding:3px 9px; border-radius:999px; text-transform:uppercase; }
+.top .grow { flex:1; }
+.create { background:#ffb020; border:none; color:#141920; font-weight:640; font-size:14px;
+  padding:13px 24px; border-radius:13px; box-shadow:0 8px 26px rgba(255,176,32,.28); }
+.create:hover { background:#ffc23f; }
+.create:active { transform:translateY(1px); }
+.create.busy { opacity:.75; pointer-events:none; }
+/* search */
+#q { width:100%; margin-bottom:24px; background:#161b26; border:1.5px solid #232b38;
+  color:#e6edf3; font:inherit; font-size:14px; padding:13px 18px 13px 44px; border-radius:13px;
+  outline:none; transition:border-color .15s,box-shadow .15s; }
+#q:focus { border-color:{accent}; box-shadow:0 0 0 4px color-mix(in srgb,{accent} 16%,transparent); }
+.searchwrap { position:relative; }
+.searchwrap svg { position:absolute; left:15px; top:50%; transform:translateY(-50%); color:#66707f; }
 /* stats */
-.stats { display:flex; gap:10px; margin:16px 0; flex-wrap:wrap; }
-.stat { flex:1; min-width:130px; background:#fff; border:1px solid var(--line); border-radius:14px;
-  padding:12px 18px; display:flex; flex-direction:column; gap:1px; }
-.stat b { font-size:20px; font-weight:700; letter-spacing:-.02em; }
-.stat span { color:var(--sub); font-size:.76rem; text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
-/* list */
-.listhead { display:flex; align-items:baseline; justify-content:space-between; margin:26px 4px 12px; }
-.listhead h2 { font-size:18px; }
-.listhead .n { color:var(--sub); font-size:.84rem; }
-.row { display:flex; align-items:center; gap:15px; padding:15px 18px; border:1px solid var(--line);
-  border-radius:16px; margin-bottom:11px; background:#fff; transition:border-color .13s, box-shadow .13s; }
-.row:hover { border-color:#d7dcea; box-shadow:0 8px 22px -14px rgba(16,24,40,.16); }
-.row .glyph { width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center;
-  background:color-mix(in srgb,var(--c) 13%,#fff); flex-shrink:0; }
-.row .info { flex:1; min-width:0; }
-.row .name { font-weight:650; font-size:.99rem; display:flex; align-items:center; gap:9px; }
-.row .meta { color:var(--sub); font-size:.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.badge { font-size:.66rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase;
-  background:var(--jb-soft); color:var(--jb-tint); border-radius:999px; padding:2px 9px; }
-.row .acts { display:flex; gap:7px; flex-shrink:0; }
-.dot { width:9px; height:9px; border-radius:50%; background:var(--c); flex-shrink:0; }
-.empty { text-align:center; padding:46px 20px; color:var(--sub); line-height:2.1; }
-.foot { margin-top:26px; text-align:center; color:#98a2b3; font-size:.78rem; }
-.foot code { font-size:.78em; }
-.warn { color:#92400e; background:#fef3c7; border:1px solid #fde68a; border-radius:12px;
-  padding:11px 16px; font-size:.86rem; margin-top:14px; }
-"#;
+.stats { display:flex; gap:12px; margin:22px 0 26px; }
+.stat { flex:1; background:#11161f; border:1px solid #1e2530; border-radius:15px; padding:14px 20px; }
+.stat b { display:block; font-size:23px; font-weight:750; color:#f2f6fb; letter-spacing:-.02em; }
+.stat span { color:#7c8899; font-size:.72rem; letter-spacing:.08em; text-transform:uppercase; font-weight:650; }
+/* grid */
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:16px; }
+.card { position:relative; background:#11161f; border:1px solid #1e2530; border-radius:18px;
+  padding:22px; overflow:hidden; transition:border-color .15s, transform .15s, box-shadow .15s; }
+.card:hover { border-color:#2b3646; transform:translateY(-3px); box-shadow:0 18px 40px -20px rgba(0,0,0,.6); }
+.card::before { content:''; position:absolute; inset:0 auto 0 0; width:4px; background:var(--c);
+  opacity:.9; }
+.card .row1 { display:flex; align-items:center; gap:14px; }
+.card .glyph { width:52px; height:52px; border-radius:15px; background:color-mix(in srgb,var(--c) 16%,#11161f);
+  display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+.card .name { font-weight:680; font-size:15.5px; color:#f2f6fb; outline:none;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px; border-radius:7px; padding:1px 6px; margin-left:-6px; }
+.card .name:focus { background:#161b26; box-shadow:0 0 0 2px color-mix(in srgb,var(--c) 55%,transparent); }
+.card .name[contenteditable] { cursor:text; }
+.card .ago { color:#7c8899; font-size:.74rem; margin-top:3px; }
+.card .row2 { display:flex; align-items:center; justify-content:space-between; margin-top:18px; }
+.meta { color:#8b98ab; font-size:.76rem; }
+.card .acts { display:flex; gap:8px; }
+.abtn { background:#161b26; border:1px solid #242c3a; color:#c4cdd8; font:inherit; font-size:12.5px;
+  font-weight:560; padding:8px 14px; border-radius:10px; cursor:pointer; transition:background .12s,border-color .12s; }
+.abtn:hover { background:#1c2430; border-color:#333d4e; }
+.abtn.launch { background:var(--c); border-color:var(--c); color:#0e1116; font-weight:660; }
+.abtn.launch:hover { filter:brightness(1.12); }
+.abtn.del:hover { color:#ff8f85; border-color:#5b2a28; background:#241517; }
+/* color dots */
+.dots { display:flex; gap:6px; margin-top:18px; padding-top:16px; border-top:1px solid #1a212c; }
+.dots .lbl { color:#5d6980; font-size:.7rem; margin-right:4px; letter-spacing:.04em; }
+.dot { width:19px; height:19px; border-radius:50%; border:2px solid transparent; cursor:pointer;
+  outline:none; padding:0; transition:transform .1s; }
+.dot:hover { transform:scale(1.18); }
+.dot.on { border-color:#e6edf3; }
+/* rename hint */
+.card .renote { position:absolute; top:14px; right:16px; color:#5d6980; font-size:.66rem; opacity:0; transition:opacity .2s; }
+.card:hover .renote { opacity:1; }
+.empty { grid-column:1/-1; text-align:center; padding:70px 20px; color:#8b98ab; line-height:2.2; }
+.empty .big { font-size:40px; display:block; margin-bottom:8px; }
+.foot { margin-top:34px; text-align:center; color:#55606f; font-size:.76rem; }
+.foot code { color:#7c8899; background:#161b26; }
+.toast { position:fixed; bottom:26px; left:50%; transform:translateX(-50%); background:#1c2430;
+  border:1px solid #2c3541; color:#e6edf3; padding:12px 22px; border-radius:12px; font-size:13px;
+  box-shadow:0 12px 34px rgba(0,0,0,.5); animation:rise .18s ease-out; }
+.toast.ok { border-color:#1f4633; }
+@keyframes rise { from{opacity:0;transform:translateX(-50%) translateY(8px)} to{opacity:1;transform:translateX(-50%) translateY(0)} }
+"#.replace("{accent}", accent);
 
-    // rows
-    let mut rows = String::new();
+    // ---- cards ----
+    let mut cards = String::new();
     for inst in &instances {
         let c = jbl::color_hex(inst.color);
-        let is_self = inst.name.eq_ignore_ascii_case(&app.name);
-        let badge = if is_self {
-            r#"<span class="badge">Launcher</span>"#
-        } else {
-            ""
+        // stats of this instance
+        let (vault_n, sites_n) = {
+            let ia = jbl::App::init(inst.exe_path.clone());
+            (ia.vault().len(), ia.sites().len())
         };
-        let acts = if is_self {
-            format!(
-                r#"<button class="btn" data-cmd="launch" data-name="{n}">Open</button>"#,
-                n = esc(&inst.name)
-            )
-        } else {
-            format!(
-                r#"<button class="btn primary" data-cmd="launch" data-name="{n}">Launch</button>
-   <button class="btn ghost" data-cmd="opendata" data-name="{n}" title="Open data folder">📂</button>
-   <button class="btn danger" data-cmd="delete" data-name="{n}">Delete</button>"#,
-                n = esc(&inst.name)
-            )
-        };
-        let meta = if is_self {
-            "this exe is the control panel".to_string()
-        } else {
-            format!(
-                "{} · data in {}",
-                if inst.created > 0 {
-                    format!("created {}", ago(inst.created))
-                } else {
-                    "created earlier".into()
-                },
-                esc(inst.data_dir.to_string_lossy().as_ref())
-            )
-        };
-        rows.push_str(&format!(
-            r#"<div class="row" style="--c:{c}">
-  <div class="glyph">{jar}</div>
-  <div class="info">
-    <div class="name"><span class="dot"></span> {n} {badge}</div>
-    <div class="meta">{meta}</div>
+        let mut dots = String::new();
+        for (ci, hex) in jbl::PALETTE.iter().enumerate() {
+            let on = if ci == inst.color { " on" } else { "" };
+            dots.push_str(&format!(
+                r#"<button class="dot{on}" style="background:{hex}" data-cmd="setcolor" data-name="{n}" data-color="{ci}" title="{hex}"></button>"#,
+                n = esc(&inst.name),
+            ));
+        }
+        cards.push_str(&format!(
+            r#"<div class="card" style="--c:{c}" data-search="{n} {n_lower}">
+  <span class="renote">click name to rename</span>
+  <div class="row1">
+    <div class="glyph">{jar}</div>
+    <div class="info">
+      <div class="name" contenteditable="plaintext-only" spellcheck="false" data-name="{n}">{n}</div>
+      <div class="ago">{ago} · <b>{vault_n}</b> logins · <b>{sites_n}</b> sites</div>
+    </div>
   </div>
-  <div class="acts">{acts}</div>
+  <div class="row2">
+    <span class="meta">{data}</span>
+    <div class="acts">
+      <button class="abtn launch" data-cmd="launch" data-name="{n}">Launch ⏎</button>
+      <button class="abtn del" data-cmd="delete" data-name="{n}" title="Delete this browser">✕</button>
+    </div>
+  </div>
+  <div class="dots"><span class="lbl">COLOR</span>{dots}</div>
 </div>"#,
             c = c,
-            jar = jar_svg(c, 30),
             n = esc(&inst.name),
-            badge = badge,
-            meta = meta,
-            acts = acts,
+            n_lower = esc(&inst.name).to_lowercase(),
+            jar = jar_svg(c, 34),
+            ago = if inst.created > 0 { format!("created {}", ago(inst.created)) } else { "created earlier".into() },
+            vault_n = vault_n,
+            sites_n = sites_n,
+            data = esc(inst.data_dir.to_string_lossy().as_ref()),
+            dots = dots,
         ));
     }
-    if rows.is_empty() {
-        rows = r#"<div class="empty">No browsers yet.<br>Hit “Create new browser” — it takes one click.</div>"#.into();
+    if cards.is_empty() {
+        cards = r#"<div class="empty"><span class="big">🫙</span>No browsers yet.<br>Click “Create new browser” — it takes one click.</div>"#.into();
     }
-
-    let warn = if app.root_is_fallback {
-        r#"<div class="warn">Drive C: wasn’t writable, so data is kept in the fallback folder instead — everything still works.</div>"#
-    } else {
-        ""
-    };
 
     let body = format!(
         r#"<div class="wrap">
-  <div class="hero">
-    <div class="hero-left">
-      <div class="jar">{jar}</div>
-      <div>
-        <h1>JarBrowser</h1>
-        <p class="sub">Your jar of browsers — each one keeps its own cookies, sessions &amp; passwords.</p>
-      </div>
+  <div class="top">
+    {jar}
+    <div>
+      <h1>JarBrowser <span class="tag">launcher</span></h1>
     </div>
-    <button class="btn primary create" data-cmd="create" id="create-btn">＋&nbsp; Create new browser</button>
+    <div class="grow"></div>
+    <button class="create" data-cmd="create" id="create-btn">＋ Create new browser</button>
   </div>
-  {warn}
+  <div class="searchwrap">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" type="text" placeholder="Filter browsers…" autocomplete="off"/>
+  </div>
   <div class="stats">
     <div class="stat"><b>{n_browsers}</b><span>Browsers</span></div>
-    <div class="stat"><b>{vault_n}</b><span>Saved logins</span></div>
-    <div class="stat"><b>{sites_n}</b><span>Sites visited</span></div>
+    <div class="stat"><b>{n_logins}</b><span>Saved logins</span></div>
+    <div class="stat"><b>{n_sites}</b><span>Sites visited</span></div>
   </div>
-  <div class="listhead"><h2>Your browsers</h2><span class="n">data root: <code>{root}</code></span></div>
-  {rows}
-  <div class="foot">Each browser is a separate exe — launch several side by side and stay logged into different accounts on the same site.</div>
+  <div class="grid">{cards}</div>
+  <div class="foot">dblclick a card = launch · data root <code>{root}</code></div>
 </div>"#,
-        jar = jar_svg(accent, 64),
-        warn = warn,
+        jar = jar_svg(accent, 44),
         n_browsers = instances.len(),
-        vault_n = vault_n,
-        sites_n = sites_n,
+        n_logins = total_vault,
+        n_sites = {
+            // total across instances
+            let t: usize = instances
+                .iter()
+                .map(|i| jbl::App::init(i.exe_path.clone()).sites().len())
+                .sum();
+            t
+        },
         root = esc(app.root.to_string_lossy().as_ref()),
-        rows = rows,
+        cards = cards,
     );
 
-    let page = shell("JarBrowser", accent, extra);
+    let page = shell_dark("JarBrowser", accent, &extra);
     format!(
         r#"{page}{body}<script>
 if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
-// one-click create with a busy state (the user asked for this to just work)
+
+// filter
+document.getElementById('q').addEventListener('input', function () {{
+  var v = this.value.toLowerCase();
+  var cards = document.querySelectorAll('.card');
+  for (var i = 0; i < cards.length; i++) {{
+    var s = (cards[i].getAttribute('data-search') || '').toLowerCase();
+    cards[i].style.display = (s.indexOf(v) !== -1) ? '' : 'none';
+  }}
+}});
+
+// dblclick a card = launch (unless renaming)
+document.addEventListener('dblclick', function (e) {{
+  var card = e.target.closest ? e.target.closest('.card') : null;
+  if (!card) return;
+  if (e.target.classList.contains('name')) return;
+  var n = card.querySelector('.name').getAttribute('data-name');
+  JarBrowser.send({{ cmd: 'launch', name: n }});
+}});
+
+// rename: enter = commit, esc = cancel, blur = commit
+document.querySelectorAll('.name').forEach(function (el) {{
+  var orig = el.getAttribute('data-name');
+  el.addEventListener('keydown', function (e) {{
+    e.stopPropagation();
+    if (e.key === 'Enter') {{ e.preventDefault(); el.blur(); }}
+    if (e.key === 'Escape') {{ e.textContent = orig; el.blur(); }}
+  }});
+  el.addEventListener('blur', function () {{
+    var want = (el.textContent || '').trim();
+    if (want && want !== orig) {{
+      JarBrowser.send({{ cmd: 'rename', name: orig, newname: want }});
+      // native side reloads the page on success; on failure the old name
+      // comes back with the reload, so don't optimistically apply it
+    }} else if (want !== orig) {{
+      el.textContent = orig;
+    }}
+  }});
+}});
+
+// create button: optimistic busy state
 document.addEventListener('click', function (e) {{
   var el = e.target.closest ? e.target.closest('[data-cmd="create"]') : null;
   if (el && !el.classList.contains('busy')) {{
@@ -317,7 +425,6 @@ document.addEventListener('click', function (e) {{
     el.dataset.old = el.innerHTML;
     el.innerHTML = '⏳ Creating…';
     setTimeout(function () {{
-      // if the native side never reloaded the page, restore the button
       if (document.body.contains(el)) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
     }}, 4000);
   }}
@@ -392,7 +499,6 @@ html,body { height:100%; }
     </div>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">🔑</button>
     <button class="act" id="settings" title="Settings">⚙</button>
-    <button class="act" id="panel" title="Control panel">◫</button>
     <button id="jarbtn" title="New tab (home page)">{jar}<span>{name}</span></button>
   </div>
 </div>
@@ -433,7 +539,6 @@ document.addEventListener('click', function (e) {{
   if (id==='reload') {{ JarBrowser.send({{cmd:'reload'}}); return; }}
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
-  if (id==='panel') {{ JarBrowser.send({{cmd:'panel'}}); return; }}
   if (id==='jarbtn' || e.target.closest('#jarbtn')) {{ JarBrowser.send({{cmd:'home'}}); return; }}
 }});
 function go(){{ var v=el('url').value; if(v&&v.trim()) JarBrowser.send({{cmd:'navigate', v:v}}); el('url').blur(); }}
@@ -514,7 +619,6 @@ h1 { margin:16px 0 3px; font-size:29px; }
     <button class="btn" data-cmd="vault">🔑 Passwords ({vn})</button>
     <button class="btn" data-cmd="sitedata">🍪 Site data ({sn})</button>
     <button class="btn" data-cmd="settings">⚙ Settings</button>
-    <button class="btn" data-cmd="panel">◫ All browsers</button>
   </div>
   <div class="stats"><span><b>{vn}</b> saved logins</span><span><b>{sn}</b> sites visited</span></div>
   <p class="foot">Data folder: <code>{data}</code></p>

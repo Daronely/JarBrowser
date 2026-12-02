@@ -1,0 +1,172 @@
+//! Windows-only: swap the exe's icon resource (RT_ICON / RT_GROUP_ICON)
+//! with one of the 16 embedded jar icons, keeping the JARB marker intact.
+//! Ported from v2 (proven code) and used by the launcher's rename/recolor.
+
+use std::path::Path;
+
+const ICONS: [&[u8]; 16] = [
+    include_bytes!("../assets/icons/jar_0.ico"),
+    include_bytes!("../assets/icons/jar_1.ico"),
+    include_bytes!("../assets/icons/jar_2.ico"),
+    include_bytes!("../assets/icons/jar_3.ico"),
+    include_bytes!("../assets/icons/jar_4.ico"),
+    include_bytes!("../assets/icons/jar_5.ico"),
+    include_bytes!("../assets/icons/jar_6.ico"),
+    include_bytes!("../assets/icons/jar_7.ico"),
+    include_bytes!("../assets/icons/jar_8.ico"),
+    include_bytes!("../assets/icons/jar_9.ico"),
+    include_bytes!("../assets/icons/jar_10.ico"),
+    include_bytes!("../assets/icons/jar_11.ico"),
+    include_bytes!("../assets/icons/jar_12.ico"),
+    include_bytes!("../assets/icons/jar_13.ico"),
+    include_bytes!("../assets/icons/jar_14.ico"),
+    include_bytes!("../assets/icons/jar_15.ico"),
+];
+
+/// marker appended to every family exe (must match jarbrowser_lib::MARKER)
+const MARKER: &[u8] = b"JARBROWSER-INSTANCE-MARKER-v1";
+
+struct IcoImage {
+    width: u8,  // 0 means 256
+    height: u8, // 0 means 256
+    data: Vec<u8>,
+}
+
+fn parse_ico(ico: &[u8]) -> Result<Vec<IcoImage>, String> {
+    if ico.len() < 6 {
+        return Err("ico too short".into());
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut out = Vec::new();
+    let mut off = 6;
+    for _ in 0..count {
+        if off + 16 > ico.len() {
+            return Err("ico truncated".into());
+        }
+        let w = ico[off];
+        let h = ico[off + 1];
+        let size = u32::from_le_bytes([ico[off + 8], ico[off + 9], ico[off + 10], ico[off + 11]]);
+        let img_off = u32::from_le_bytes([
+            ico[off + 12],
+            ico[off + 13],
+            ico[off + 14],
+            ico[off + 15],
+        ]) as usize;
+        if img_off + size as usize > ico.len() {
+            return Err("ico entry out of range".into());
+        }
+        out.push(IcoImage {
+            width: w,
+            height: h,
+            data: ico[img_off..img_off + size as usize].to_vec(),
+        });
+        off += 16;
+    }
+    Ok(out)
+}
+
+/// ICONDIR + ICONDIRENTRY entries referencing resource ids 1..n
+fn build_group(images: &[IcoImage]) -> Result<Vec<u8>, String> {
+    let mut g: Vec<u8> = Vec::new();
+    g.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    g.extend_from_slice(&1u16.to_le_bytes()); // type = icon
+    g.extend_from_slice(&(images.len() as u16).to_le_bytes());
+    for (i, im) in images.iter().enumerate() {
+        let size = im.data.len() as u32;
+        g.push(im.width);
+        g.push(im.height);
+        g.push(0); // color count
+        g.push(0); // reserved
+        g.extend_from_slice(&0u16.to_le_bytes()); // planes
+        g.extend_from_slice(&32u16.to_le_bytes()); // bit count
+        g.extend_from_slice(&size.to_le_bytes());
+        g.extend_from_slice(&((i + 1) as u16).to_le_bytes()); // resource id
+    }
+    Ok(g)
+}
+
+fn strip_marker(path: &Path) {
+    use std::io::{Read, Seek, SeekFrom};
+    if let Ok(md) = std::fs::metadata(path) {
+        let len = md.len();
+        if len >= MARKER.len() as u64 {
+            if let Ok(mut f) = std::fs::OpenOptions::new().read(true).open(path) {
+                if f.seek(SeekFrom::End(-(MARKER.len() as i64))).is_ok() {
+                    let mut buf = vec![0u8; MARKER.len()];
+                    if f.read_exact(&mut buf).is_ok() && buf == MARKER {
+                        if let Ok(fw) = std::fs::OpenOptions::new().write(true).open(path) {
+                            let _ = fw.set_len(len - MARKER.len() as u64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn append_marker(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(false)
+        .open(path)?;
+    f.write_all(MARKER)
+}
+
+/// Replace the exe's icon with jar icon #`color` (0..16), preserving the
+/// trailing family marker. Called by the launcher on create/rename/recolor.
+pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::LibraryLoader::{
+        BeginUpdateResourceW, EndUpdateResourceW, UpdateResourceW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{RT_GROUP_ICON, RT_ICON};
+
+    let ico = ICONS[color % 16];
+    let images = parse_ico(ico)?;
+
+    // resource updates write at file offsets and can clobber the trailing
+    // marker: strip it first, re-append after.
+    strip_marker(path);
+
+    let wide_path: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = BeginUpdateResourceW(PCWSTR(wide_path.as_ptr()), true)
+            .map_err(|e| format!("BeginUpdateResource: {}", e))?;
+
+        let lang: u16 = 0x0409; // en-US
+
+        for (i, img) in images.iter().enumerate() {
+            let id = PCWSTR((i + 1) as usize as *const u16);
+            UpdateResourceW(
+                handle,
+                RT_ICON,
+                id,
+                lang,
+                Some(img.data.as_ptr() as *const core::ffi::c_void),
+                img.data.len() as u32,
+            )
+            .map_err(|e| format!("UpdateResourceW RT_ICON: {}", e))?;
+        }
+
+        let group = build_group(&images)?;
+        UpdateResourceW(
+            handle,
+            RT_GROUP_ICON,
+            PCWSTR(1usize as *const u16),
+            lang,
+            Some(group.as_ptr() as *const core::ffi::c_void),
+            group.len() as u32,
+        )
+        .map_err(|e| format!("UpdateResourceW RT_GROUP_ICON: {}", e))?;
+
+        let _ = EndUpdateResourceW(handle, false);
+    }
+
+    append_marker(path).map_err(|e| format!("re-append marker: {}", e))?;
+    Ok(())
+}

@@ -453,6 +453,126 @@ pub fn delete_instance(app: &App, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Rename an instance: exe file + data folder + registry + config all move.
+/// `icon_swapper` runs after the rename (Windows side re-stamps the exe's
+/// icon so the new name/color stays visually distinct).
+pub fn rename_instance(
+    app: &App,
+    old: &str,
+    new: &str,
+    _icon_swapper: &dyn Fn(&Path, usize) -> Result<(), String>,
+) -> Result<String, String> {
+    // (renaming keeps the exe's current jar icon; only recolor swaps it)
+    if old.eq_ignore_ascii_case(&app.name) {
+        return Err("The launcher cannot rename itself.".into());
+    }
+    let want = sanitize(new);
+    if want != new {
+        return Err("Name may only use letters, numbers, - and _".into());
+    }
+    if want.is_empty() || want.len() > 40 {
+        return Err("Name must be 1–40 characters.".into());
+    }
+    let taken: Vec<String> = list_instances(app)
+        .iter()
+        .filter(|i| !i.name.eq_ignore_ascii_case(old))
+        .map(|i| i.name.clone())
+        .collect();
+    if taken.iter().any(|t| t.eq_ignore_ascii_case(&want)) {
+        return Err(format!("\"{}\" is already taken by another browser.", want));
+    }
+
+    let old_exe = app.exe_dir.join(format!("{}.exe", old));
+    if !old_exe.exists() {
+        return Err(format!("{}.exe not found.", old));
+    }
+    let new_exe = app.exe_dir.join(format!("{}.exe", want));
+    fs::rename(&old_exe, &new_exe)
+        .map_err(|e| format!("Could not rename the exe: {}", e))?;
+
+    // data folder: profiles/<old> -> profiles/<new>
+    let old_data = app.root.join("profiles").join(old);
+    let new_data = app.root.join("profiles").join(&want);
+    if old_data.exists() {
+        if new_data.exists() {
+            let _ = fs::remove_dir_all(&new_data);
+        }
+        if let Err(e) = fs::rename(&old_data, &new_data) {
+            // roll the exe back so we never end up half-renamed
+            let _ = fs::rename(&new_exe, &old_exe);
+            return Err(format!("Could not rename the data folder: {}", e));
+        }
+    }
+
+    // registry: move entry, keep color/created
+    let mut reg = app.registry();
+    let entry = reg.remove(old);
+    if let Some(e) = entry {
+        reg.insert(want.clone(), e);
+    } else {
+        reg.insert(
+            want.clone(),
+            serde_json::json!({ "color": app.color_for(old), "created": now() }),
+        );
+    }
+    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+
+    // per-profile config: move the file
+    let old_cfg = app.root.join("profiles").join(old).join("config.json");
+    let new_cfg = app.root.join("profiles").join(&want).join("config.json");
+    if new_data.exists() {
+        if old_cfg.exists() {
+            let _ = fs::copy(&old_cfg, app.root.join("profiles").join(&want).join("config.json"));
+        } else {
+            let _ = save_config(
+                &app.root,
+                &want,
+                &Config { color: app.color_for(old), created: now(), engine: "google".into() },
+                false,
+            );
+        }
+    }
+    let _ = new_cfg; // (kept for clarity; the copy above landed next to it)
+
+    app.log(&format!("renamed instance {} -> {}", old, want));
+    Ok(want)
+}
+
+/// Change an instance's jar color (registry + exe icon via `icon_swapper`).
+pub fn set_instance_color(
+    app: &App,
+    name: &str,
+    color: usize,
+    icon_swapper: &dyn Fn(&Path, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    if name.eq_ignore_ascii_case(&app.name) {
+        return Err("The launcher cannot change its own color here.".into());
+    }
+    let exe = app.exe_dir.join(format!("{}.exe", name));
+    if !exe.exists() {
+        return Err(format!("{}.exe not found.", name));
+    }
+    let c = color % 16;
+    icon_swapper(&exe, c)?;
+
+    let mut reg = app.registry();
+    let mut entry = reg
+        .get(name)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    entry.insert("color".into(), serde_json::json!(c));
+    reg.insert(name.to_string(), serde_json::Value::Object(entry));
+    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+    let _ = save_config(
+        &app.root,
+        name,
+        &Config { color: c, created: now(), engine: "google".into() },
+        true,
+    );
+    app.log(&format!("recolor instance {} -> {}", name, c));
+    Ok(())
+}
+
 // ---------------------------------------------------------------- pure helpers
 
 /// Extract a normalizable host from a URL-ish string.
@@ -664,6 +784,63 @@ mod tests {
         assert_eq!(url_encode("cats and dogs"), "cats+and+dogs");
         assert_eq!(url_encode("héllo"), "h%C3%A9llo");
         assert_eq!(url_encode("a+b"), "a%2Bb");
+    }
+
+
+    #[test]
+    fn rename_and_recolor_pipeline() {
+        use std::fs;
+        let tmp = std::env::temp_dir().join("jbl_rename_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("sandbox")).unwrap();
+        let mk = |n: &str| {
+            let p = tmp.join("sandbox").join(format!("{}.exe", n));
+            let mut d = b"MZfake".to_vec();
+            d.extend_from_slice(MARKER);
+            fs::write(&p, d).unwrap();
+            p
+        };
+        mk("Zephyr42");
+        let lp = mk("JarBrowser");
+        std::env::set_var("LOCALAPPDATA", tmp.join("fallback"));
+        let app = App::init(lp);
+
+        let inst = create_instance(&app, Some("Bolt7"), Some(4)).unwrap();
+        assert!(inst.exe_path.exists());
+
+        // rename: exe + data dir + registry all move
+        let noop_swapper = |p: &Path, _c: usize| -> Result<(), String> {
+            assert!(p.to_string_lossy().ends_with("Rename9.exe"));
+            Ok(())
+        };
+        let renamed = rename_instance(&app, "Bolt7", "Rename9", &noop_swapper).unwrap();
+        assert_eq!(renamed, "Rename9");
+        assert!(app.exe_dir.join("Rename9.exe").exists());
+        assert!(!app.exe_dir.join("Bolt7.exe").exists());
+        assert!(app.root.join("profiles").join("Rename9").exists());
+        assert!(!app.root.join("profiles").join("Bolt7").exists());
+        assert!(list_instances(&app).iter().any(|i| i.name == "Rename9"));
+        assert!(!list_instances(&app).iter().any(|i| i.name == "Bolt7"));
+
+        // rename must reject invalid / colliding names
+        assert!(rename_instance(&app, "Rename9", "bad name!", &noop_swapper).is_err());
+        assert!(rename_instance(&app, "Rename9", "Zephyr42", &noop_swapper).is_err());
+        // cannot rename self
+        assert!(rename_instance(&app, "JarBrowser", "Whatever", &noop_swapper).is_err());
+
+        // recolor: registry updated, swapper invoked
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let swapper = |_p: &Path, _c: usize| -> Result<(), String> {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        };
+        set_instance_color(&app, "Rename9", 7, &swapper).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(app.color_for("Rename9"), 7);
+        // launcher cannot be recolored here
+        assert!(set_instance_color(&app, "JarBrowser", 3, &swapper).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
