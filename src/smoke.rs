@@ -412,12 +412,9 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
                                 { return Err(format!("Profile {account}: invalid DPAPI snapshot").into()); }
                                 unsafe {
                                     let manager = views[i].controller().CoreWebView2()?.cast::<ICoreWebView2_2>()?.CookieManager()?;
-                                    manager.DeleteCookies(&windows::core::HSTRING::from("jar_session"), &windows::core::HSTRING::from(&origin))?;
+                                    manager.DeleteAllCookies()?;
                                 }
-                                if !views[i].cookies_for_url(&format!("{origin}/check"))?.is_empty() {
-                                    return Err(format!("Profile {account}: live cookie deletion failed").into());
-                                }
-                                note(&report, &format!("Profile {account}: DPAPI snapshot verified; live cookie removed to prove restore"))?;
+                                note(&report, &format!("Profile {account}: DPAPI snapshot verified; asynchronous live-cookie deletion requested"))?;
                             }
                         }
                         note(&report, "Both independent contexts verified at the same origin")?;
@@ -431,6 +428,14 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
                     return Err("Smoke-test window was closed before completion".into());
                 }
                 Event::MainEventsCleared if finish_at.is_some_and(|deadline| Instant::now() >= deadline) => {
+                    if !restart {
+                        for (index, account) in ["A", "B"].iter().enumerate() {
+                            if !views[index].cookies_for_url(&format!("{origin}/check"))?.is_empty() {
+                                return Err(format!("Profile {account}: live cookie deletion failed after event-loop drain").into());
+                            }
+                        }
+                        note(&report, "Both live cookie stores are empty before fresh-process restoration")?;
+                    }
                     views.clear();
                     contexts.clear();
                     windows.clear();
