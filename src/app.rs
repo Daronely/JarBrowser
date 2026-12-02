@@ -153,7 +153,7 @@ fn internal_view(
     let mut builder = WebViewBuilder::with_web_context(context)
         .with_html(internal_html(html))
         .with_devtools(false)
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(|url| url.is_empty() || url == "about:blank")
         .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |request| {
             if request.uri().to_string() == "about:blank" && request.body().len() <= 32768 {

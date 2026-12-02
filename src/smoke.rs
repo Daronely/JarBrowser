@@ -146,6 +146,12 @@ fn coordinator(report: &Path) -> Result<()> {
                     break status;
                 }
                 if Instant::now() >= deadline {
+                    let details = fs::read_to_string(&child_report)
+                        .unwrap_or_else(|error| format!("Cannot read worker report: {error}"));
+                    note(
+                        report,
+                        &format!("--- timed out {phase} worker ---\n{details}"),
+                    )?;
                     let _ = Command::new("taskkill.exe")
                         .args(["/PID", &child.id().to_string(), "/T", "/F"])
                         .status();
@@ -238,6 +244,8 @@ enum Signal {
     Script(usize, String),
     UiLoaded,
     UiMessage(String, String),
+    UiEvaluation(String),
+    UiNavigation(String),
 }
 
 fn cookie_check(view: &WebView, origin: &str, account: &str) -> Result<()> {
@@ -327,16 +335,22 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
         })?;
     }
     let mut ui_context = WebContext::new(Some(root.join("ui-check")));
+    note(report, "Creating real control-panel WebView")?;
     let ui_window = WindowBuilder::new()
         .with_title("JarBrowser native control-panel IPC test")
         .build(&event_loop)?;
     let ui_load_proxy = proxy.clone();
     let ui_ipc_proxy = proxy.clone();
+    let ui_nav_proxy = proxy.clone();
     let ui = WebViewBuilder::with_web_context(&mut ui_context)
         .with_html(crate::app::internal_html(include_str!(
             "../ui/manager.html"
         )))
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(move |url| {
+            let allowed = url.is_empty() || url == "about:blank";
+            let _ = ui_nav_proxy.send_event(Signal::UiNavigation(url));
+            allowed
+        })
         .with_new_window_req_handler(|_| false)
         .with_on_page_load_handler(move |event, _| {
             if matches!(event, PageLoadEvent::Finished) {
@@ -350,6 +364,10 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
             ));
         })
         .build_as_child(&ui_window)?;
+    note(
+        report,
+        "Control-panel WebView created; starting native event loop",
+    )?;
     let report = report.to_path_buf();
     let root = root.to_path_buf();
     let origin = origin.to_owned();
@@ -362,8 +380,20 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
         *control_flow = finish_at.map(ControlFlow::WaitUntil).unwrap_or(ControlFlow::Wait);
         let result = (|| -> Result<()> {
             match event {
+                Event::UserEvent(Signal::UiNavigation(url)) => {
+                    note(&report, &format!("Control-panel NavigationStarting URI: {url:?}"))?;
+                }
                 Event::UserEvent(Signal::UiLoaded) => {
-                    ui.evaluate_script("window.renderState({profiles:[],root:'C:\\\\JarBrowser',exe_dir:'native-smoke'});document.getElementById('createButton').click();document.getElementById('createForm').requestSubmit();")?;
+                    note(&report, "Control-panel NavigationCompleted received")?;
+                    let callback_proxy = proxy.clone();
+                    ui.evaluate_script_with_callback("(()=>{try{window.renderState({profiles:[],root:'C:\\\\JarBrowser',exe_dir:'native-smoke'});document.getElementById('createButton').click();document.getElementById('createForm').requestSubmit();return {ok:true,ipc:typeof window.ipc};}catch(error){return {error:String(error),stack:error.stack};}})()", move |result| {let _=callback_proxy.send_event(Signal::UiEvaluation(result));})?;
+                }
+                Event::UserEvent(Signal::UiEvaluation(result)) => {
+                    note(&report, &format!("Control-panel JavaScript result: {result}"))?;
+                    let value: serde_json::Value = serde_json::from_str(&result)?;
+                    if value["ok"] != true || value["ipc"] != "object" {
+                        return Err(format!("Control-panel JavaScript failed: {result}").into());
+                    }
                 }
                 Event::UserEvent(Signal::UiMessage(origin, message)) => {
                     let action: serde_json::Value = serde_json::from_str(&message)?;
