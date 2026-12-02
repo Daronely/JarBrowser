@@ -43,4 +43,3 @@ jobs:
           files: |
             dist/JarBrowser.exe
           fail_on_unmatched_files: false
-          name: JarBrowser-msvc.exe
