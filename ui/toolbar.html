@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src none; script-src &apos;unsafe-inline&apos;; style-src &apos;unsafe-inline&apos;; img-src data:; base-uri none; form-action none">
+<title>جار — نوار مرورگر</title>
+<style>
+:root{color-scheme:light;--ink:#23445f;--line:#cee1f3;--blue:#438ce5}*{box-sizing:border-box}html,body{margin:0;height:64px;width:100%;overflow:hidden;background:#edf5fd;color:var(--ink);font:12px Tahoma,"Segoe UI",sans-serif}button,input{font:inherit}button{border:1px solid transparent;background:transparent;color:var(--ink);cursor:pointer;border-radius:9px;display:flex;align-items:center;justify-content:center;flex-shrink:0;height:34px;padding:0 9px}button:hover{background:#dfeeff;border-color:#c5ddf5}button:focus-visible,input:focus-visible{outline:2px solid #6aabef;outline-offset:2px}.bar{height:64px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);box-shadow:inset 0 1px 0 white}.profile{display:flex;align-items:center;gap:8px;max-width:155px;min-width:66px;padding-left:12px;border-left:1px solid var(--line);flex-shrink:0}.jar{width:27px;height:35px;flex-shrink:0;color:var(--blue)}.profile-info{min-width:0}.profile-name{display:block;font-size:11px;font-weight:bold;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.brand{font:9px/1.5 "Segoe UI",sans-serif;letter-spacing:1.4px;color:#69849d}.navigation{display:flex;align-items:center;gap:2px;direction:ltr;flex-shrink:0}.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.address-form{display:flex;align-items:center;gap:7px;min-width:90px;flex:1;height:36px;background:white;border:1px solid var(--line);border-radius:11px;padding:0 7px 0 10px;box-shadow:0 2px 5px #27578005;direction:ltr}.address-form:focus-within{border-color:#70aae8;box-shadow:0 0 0 2px #d3e7fd}.address-symbol{width:15px;height:15px;color:#819bb3;flex-shrink:0}.address{border:0;outline:none;background:transparent;width:100%;min-width:0;color:#23445f;font:12px "Segoe UI",Tahoma,sans-serif;direction:ltr}.address:focus-visible{outline:none}.go{height:26px;width:28px;padding:0;color:#367ac4;border-radius:7px}.tools{display:flex;align-items:center;gap:4px;flex-shrink:0}.tool{gap:6px;font-size:11px}.tool.vault{background:#e1effe;border-color:#cbdff4;color:#2e70b6}.status{position:absolute;bottom:2px;left:16px;right:16px;max-height:12px;font-size:9px;line-height:12px;color:#5c7c96;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}.status.error{color:#b44051}@media(max-width:780px){.tool span{display:none}.bar{gap:5px;padding:0 9px}.profile{max-width:112px;padding-left:7px}.profile-name{max-width:67px}.navigation button{padding:0 7px}}@media(max-width:520px){.profile-info{display:none}.profile{min-width:34px;max-width:34px;padding-left:6px;gap:0}.bar{gap:3px;padding:0 6px}.navigation{gap:0}.navigation button,.tool{padding:0 5px}.address-form{gap:3px;padding-left:6px}.address-symbol{display:none}}@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7M7 12h13"/></symbol>
+<symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 8a8 8 0 1 0 0 8M20 3v5h-5"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+</defs></svg>
+<header class="bar" aria-label="نوار مرورگر">
+<div class="profile" title="پروفایل فعال"><svg class="jar" viewBox="0 0 40 50" aria-hidden="true"><path d="M10 13h20v5c0 3 5 5 5 11v12c0 4-3 6-7 6H12c-4 0-7-2-7-6V29c0-6 5-8 5-11Z" fill="currentColor" fill-opacity=".2" stroke="currentColor" stroke-width="1.5"/><path d="M7 32c10-5 17 4 26-1v10c0 3-2 4-6 4H13c-4 0-6-1-6-4Z" fill="currentColor" fill-opacity=".7"/><rect x="8" y="5" width="24" height="9" rx="3" fill="currentColor"/><path d="M12 9h16M11 24v11" stroke="white" stroke-width="2" stroke-linecap="round"/><rect x="15" y="27" width="11" height="10" rx="3" fill="white"/><path d="M18 32h5" stroke="currentColor" stroke-width="1.5"/></svg><div class="profile-info"><span id="profileName" class="profile-name">شیشهٔ من</span><span class="brand">JAR BROWSER</span></div></div>
+<nav class="navigation" aria-label="پیمایش"><button type="button" data-action="back" title="بازگشت" aria-label="بازگشت"><svg class="icon"><use href="#i-arrow"/></svg></button><button type="button" data-action="forward" title="جلو" aria-label="جلو"><svg class="icon" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button><button type="button" data-action="reload" title="بارگذاری دوباره" aria-label="بارگذاری دوباره"><svg class="icon"><use href="#i-reload"/></svg></button><button type="button" data-action="home" title="خانه" aria-label="خانه"><svg class="icon"><use href="#i-home"/></svg></button></nav>
+<form id="addressForm" class="address-form"><svg class="icon address-symbol" aria-hidden="true"><use href="#i-globe"/></svg><input id="address" class="address" type="text" aria-label="نشانی وب" placeholder="نشانی وب را وارد کنید…" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="submit" class="go" title="رفتن به نشانی" aria-label="رفتن به نشانی"><svg class="icon" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button></form>
+<div class="tools"><button type="button" class="tool" data-action="manager" title="مدیریت شیشه‌ها" aria-label="مدیریت شیشه‌ها"><svg class="icon"><use href="#i-grid"/></svg><span>شیشه‌ها</span></button><button type="button" class="tool vault" data-action="vault" title="صندوق رمزهای پروفایل فعال" aria-label="صندوق رمزها"><svg class="icon"><use href="#i-lock"/></svg><span>صندوق</span></button></div>
+</header>
+<div id="status" class="status" role="status" aria-live="polite"></div>
+<script>
+"use strict";
+const address=document.getElementById("address"),status=document.getElementById("status");
+function asText(value){return value==null?"":String(value);}
+window.setAddress=function(url){address.value=asText(url);};
+window.setProfile=function(profile){const value=profile && typeof profile==="object"?profile:{};const name=asText(value.name)||"شیشهٔ من";document.getElementById("profileName").textContent=name;document.querySelector(".profile").title=name;document.documentElement.style.setProperty("--blue",typeof value.color==="string" && /^#[0-9a-f]{6}$/i.test(value.color)?value.color:"#438ce5");};
+window.setStatus=function(message){status.textContent=asText(message);status.title=asText(message);status.classList.remove("error");};
+function send(action,payload={}){try{if(!window.ipc || typeof window.ipc.postMessage!=="function")throw new Error("ارتباط با برنامه برقرار نیست؛ صفحه را از JarBrowser باز کنید.");window.ipc.postMessage(JSON.stringify({action,...payload}));return true;}catch(error){window.setStatus(error.message || "ارسال درخواست ناموفق بود.");status.classList.add("error");return false;}}
+document.querySelectorAll("[data-action]").forEach(button=>button.addEventListener("click",()=>send(button.dataset.action)));
+document.getElementById("addressForm").addEventListener("submit",event=>{event.preventDefault();const url=address.value.trim();if(!url){window.setStatus("نشانی وب را وارد کنید.");address.focus();return;}if(send("navigate",{url}))address.blur();});
+document.addEventListener("keydown",event=>{if(event.ctrlKey && !event.altKey && (event.key.toLowerCase()==="l" || event.code==="KeyL")){event.preventDefault();address.focus();address.select();}});
+</script>
+</body>
+</html>
