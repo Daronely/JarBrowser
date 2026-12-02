@@ -9,13 +9,15 @@
 //!   below. Popups open as tabs. Internal pages (new tab, passwords,
 //!   settings, site data) are rendered into tabs.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
 use std::arch::global_asm;
 
 // Trampolines for the five WebView2Loader.dll imports; real addresses are
 // filled by loader::init at startup (the DLL is embedded in this exe and
 // extracted to C:\JarBrowser\bin). Keeps the exe fully standalone.
+#[cfg(windows)]
 global_asm!(
     r#"
 .section .data
@@ -67,6 +69,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::window::{Icon, Window, WindowBuilder, WindowId};
 use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, http::Request};
 
+#[cfg(windows)]
 mod loader;
 #[cfg(windows)]
 mod win_icon;
@@ -328,6 +331,7 @@ fn window_icon(app: &jbl::App) -> Option<Icon> {
 fn main() {
     let app = jbl::App::init(std::env::current_exe().unwrap_or_else(|_| "JarBrowser.exe".into()));
 
+    #[cfg(windows)]
     if let Err(e) = loader::init(&app.root.join("bin")) {
         fatal(&format!(
             "JarBrowser could not start WebView2.\n\n{}\n\nIf the WebView2 Runtime is missing, install it from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
@@ -413,7 +417,7 @@ fn main() {
                 tab_msg(&mut wins, &app, hwnd, &payload, &tab_url);
             }
             Event::UserEvent(UserEvent::Launch(name)) => {
-                let exe = app.exe_dir.join(format!("{}.exe", name));
+                let exe = jbl::exe_file(&app.exe_dir, &name);
                 if exe.exists() {
                     if let Err(e) = Command::new(&exe).spawn() {
                         for w in wins.values() {
@@ -425,7 +429,7 @@ fn main() {
                 } else {
                     for w in wins.values() {
                         if w.is_launcher {
-                            toast(&w.chrome, &format!("{}.exe is missing.", name), false);
+                            toast(&w.chrome, &format!("\"{}\" is missing.", name), false);
                         }
                     }
                 }
@@ -958,6 +962,7 @@ fn icon_swapper(path: &std::path::Path, color: usize) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 fn open_folder(path: &std::path::Path) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -979,6 +984,12 @@ fn open_folder(path: &std::path::Path) {
     }
 }
 
+#[cfg(not(windows))]
+fn open_folder(path: &std::path::Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+#[cfg(windows)]
 fn fatal(msg: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -992,8 +1003,16 @@ fn fatal(msg: &str) {
     }
 }
 
-// ---------------------------------------------------------------- password crypto (DPAPI)
+#[cfg(not(any(windows)))]
+#[allow(dead_code)]
+fn fatal(msg: &str) {
+    eprintln!("JarBrowser: {}", msg);
+}
 
+// ---------------------------------------------------------------- password crypto
+
+/// Windows: DPAPI (CryptProtectData), scoped to the user.
+#[cfg(windows)]
 fn encrypt_pw(plain: &str) -> Result<String, String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
@@ -1026,6 +1045,7 @@ fn encrypt_pw(plain: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
 fn decrypt_pw(b64: &str) -> Result<String, String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
@@ -1058,4 +1078,81 @@ fn decrypt_pw(b64: &str) -> Result<String, String> {
         String::from_utf8(bytes).map_err(|_| "password is not valid UTF-8".into())
     }
 }
+
+
+// ---------------------------------------------------------------- password crypto (Linux)
+
+/// Linux: AES-256-GCM with a per-profile key file (0600) under the profile dir.
+/// Format: base64(nonce[12] || ciphertext || tag[16]).
+
+#[cfg(not(windows))]
+fn encrypt_pw(plain: &str) -> Result<String, String> {
+    use aes_gcm::aead::{Aead, AeadCore, OsRng};
+    use aes_gcm::{Aes256Gcm, KeyInit};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let (key, _kpath) = linux_vault_key()?;
+    let cipher = Aes256Gcm::new((&key).into());
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let ct = cipher
+        .encrypt(&nonce, plain.as_bytes())
+        .map_err(|_| "encrypt failed".to_string())?;
+    Ok(B64.encode([nonce.as_slice(), ct.as_slice()].concat()))
+}
+
+#[cfg(not(windows))]
+fn decrypt_pw(b64: &str) -> Result<String, String> {
+    use aes_gcm::aead::Aead;
+    use aes_gcm::{Aes256Gcm, KeyInit};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let raw = B64
+        .decode(b64.trim())
+        .map_err(|e| format!("bad base64: {}", e))?;
+    if raw.len() < 12 + 16 {
+        return Err("vault blob too short".into());
+    }
+    let (key, _) = linux_vault_key()?;
+    let (nonce, ct) = raw.split_at(12);
+    let pt = Aes256Gcm::new((&key).into())
+        .decrypt(aes_gcm::Nonce::from_slice(nonce), ct)
+        .map_err(|_| "wrong key or corrupted entry".to_string())?;
+    String::from_utf8(pt).map_err(|_| "password is not valid UTF-8".into())
+}
+
+#[cfg(not(windows))]
+fn linux_vault_key() -> Result<([u8; 32], std::path::PathBuf), String> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::var("JARBROWSER_HOME")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("XDG_DATA_HOME").ok().map(std::path::PathBuf::from))
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                .join(".local/share")
+        })
+        .join("jarbrowser");
+    let kpath = dir.join("vault.key");
+    if let Ok(k) = fs::read(&kpath) {
+        if k.len() == 32 {
+            let mut a = [0u8; 32];
+            a.copy_from_slice(&k);
+            return Ok((a, kpath));
+        }
+    }
+    use aes_gcm::aead::OsRng;
+    use aes_gcm::aead::rand_core::RngCore;
+    let mut k = [0u8; 32];
+    OsRng.fill_bytes(&mut k);
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::write(&kpath, k);
+    let _ = fs::set_permissions(&kpath, fs::Permissions::from_mode(0o600));
+    Ok((k, kpath))
+}
+
+
 

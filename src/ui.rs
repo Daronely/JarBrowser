@@ -69,6 +69,58 @@ fn jar_svg(color: &str, size: u32) -> String {
     )
 }
 
+// ----------------------------------------------------- color mixing (hex)
+/// hex + alpha -> rgba() string (WebKitGTK-safe, no color-mix).
+fn rgba_of(hex: &str, a: f64) -> String {
+    let h = hex.trim_start_matches('#');
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0);
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0);
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0);
+    format!("rgba({},{},{},{})", r, g, b, a)
+}
+
+/// sRGB mix of two hex colors (no color-mix CSS needed — WebKitGTK-safe).
+#[allow(dead_code)]
+fn mix_hex(a: &str, b: &str, t: f64) -> String {
+    let p = |h: &str| -> [u8; 3] {
+        let h = h.trim_start_matches('#');
+        [
+            u8::from_str_radix(&h[0..2], 16).unwrap_or(0),
+            u8::from_str_radix(&h[2..4], 16).unwrap_or(0),
+            u8::from_str_radix(&h[4..6], 16).unwrap_or(0),
+        ]
+    };
+    let (x, y) = (p(a), p(b));
+    let m = |i: usize| -> u32 { ((x[i] as f64) * (1.0 - t) + (y[i] as f64) * t).round() as u32 };
+    format!("#{:02X}{:02X}{:02X}", m(0), m(1), m(2))
+}
+
+// ----------------------------------------------------- inline SVG icons
+/// Inline SVG icons (stroke-based, inherit currentColor). Replaces emoji.
+fn icon(name: &str, size: u32) -> String {
+    let s = size.to_string();
+    let body = match name {
+        "key" => r#"<rect x="2" y="7" width="8" height="8" rx="2"/><path d="m10 11 9-4m-3 1v4"/>"#,
+        "globe" => r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/>"#,
+        "folder" => r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>"#,
+        "pencil" => r#"<path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>"#,
+        "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "trash" => r#"<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z"/>"#,
+        "x" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+        "check" => r#"<path d="M5 13l4 4L19 7"/>"#,
+        "play" => r#"<path d="M8 5v14l11-7-11-7z"/>"#,
+        "search" => r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>"#,
+        "spinner" => r#"<path d="M12 3a9 9 0 1 0 9 9" stroke-linecap="round"/>"#,
+        "browser" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/>"#,
+        "shield" => r#"<path d="M12 3l8 3v6c0 4.4-3.4 8.3-8 9-4.6-.7-8-4.6-8-9V6l8-3z"/>"#,
+        _ => r#"<circle cx="12" cy="12" r="9"/>"#,
+    };
+    format!(
+        r#"<svg class="ic ic-{name}" width="{s}" height="{s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">{body}</svg>"#,
+        name = name, s = s, body = body
+    )
+}
+
 /// lighten a #RRGGBB hex by mixing with white (for gradients).
 fn lighten(hex: &str) -> String {
     let h = hex.trim_start_matches('#');
@@ -84,12 +136,18 @@ fn lighten(hex: &str) -> String {
 
 /// Shared page shell: fonts, tokens, buttons — light theme, English, LTR.
 fn shell(title: &str, accent: &str, extra: &str) -> String {
+    // precomputed color-mix replacements (WebKitGTK-safe)
+    let a_soft = mix_hex(accent, "#FFFFFF", 0.88);
+    let a_tint = mix_hex(accent, "#1B2432", 0.55);
+    let a_sel = rgba_of(accent, 0.30);
+    let a_sh = rgba_of(accent, 0.35);
+    let a_glow = rgba_of(accent, 0.07);
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
 <style>
 @font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
 :root {{
-  --jb:{a}; --jb-soft:color-mix(in srgb,{a} 12%,#fff); --jb-tint:color-mix(in srgb,{a} 45%,#1b2432);
+  --jb:{a}; --jb-soft:{a_soft}; --jb-tint:{a_tint};
   --ink:#1a2333; --sub:#69758f; --line:#e6eaf2; --bg:#f6f8fc; --card:#ffffff;
   --radius:14px;
 }}
@@ -102,7 +160,7 @@ body {{
 }}
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
 code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padding:1px 6px; border-radius:6px; font-size:.85em; }}
-::selection {{ background:color-mix(in srgb,{a} 30%,transparent); }}
+::selection {{ background:{a_sel}; }}
 .btn {{
   font:inherit; font-weight:560; cursor:pointer; border:1px solid var(--line);
   background:#fff; color:var(--ink); border-radius:10px; padding:9px 16px;
@@ -111,7 +169,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
 }}
 .btn:hover {{ background:#f0f3fa; border-color:#d4dbe9; }}
 .btn:active {{ transform:translateY(1px); }}
-.btn.primary {{ background:var(--jb); border-color:var(--jb); color:#fff; box-shadow:0 6px 16px color-mix(in srgb,{a} 35%,transparent); }}
+.btn.primary {{ background:var(--jb); border-color:var(--jb); color:#fff; box-shadow:0 6px 16px {a_sh}; }}
 .btn.primary:hover {{ filter:brightness(1.05); }}
 .btn.ghost {{ border-color:transparent; background:transparent; color:var(--sub); }}
 .btn.ghost:hover {{ background:#eef1f7; color:var(--ink); }}
@@ -125,11 +183,17 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
         esc(title),
         FONT_B64,
         a = accent,
+        a_soft = a_soft,
+        a_tint = a_tint,
+        a_sel = a_sel,
+        a_sh = a_sh,
         extra = extra,
     )
 }
 
 fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
+    let a_sel = rgba_of(accent, 0.40);
+    let a_glow = rgba_of(accent, 0.07);
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
 <style>
@@ -144,18 +208,20 @@ body {{
   font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
   color:var(--ink); background:var(--bg);
   -webkit-font-smoothing:antialiased; font-size:15px; line-height:1.55;
-  background-image:radial-gradient(900px 380px at 20% -10%, color-mix(in srgb,{a} 7%,transparent), transparent),
+  background-image:radial-gradient(900px 380px at 20% -10%, {a_glow}, transparent),
                    radial-gradient(700px 320px at 90% 0%, rgba(56,68,88,.16), transparent);
   background-attachment:fixed;
 }}
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
 code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padding:1px 6px; border-radius:6px; font-size:.85em; }}
-::selection {{ background:color-mix(in srgb,{a} 40%,transparent); }}
+::selection {{ background:{a_sel}; }}
 {extra}
 </style></head><body>"#,
         esc(title),
         FONT_B64,
         a = accent,
+        a_sel = a_sel,
+        a_glow = a_glow,
         extra = extra,
     )
 }
@@ -205,13 +271,13 @@ pub fn launcher_page(app: &jbl::App) -> String {
 body { background:#0b0e14; color:#e6edf3; overflow-x:hidden; }
 .bgfx { position:fixed; inset:0; pointer-events:none;
   background:
-    radial-gradient(720px 340px at 18% -6%, color-mix(in srgb,VARACC 10%,transparent), transparent 70%),
+    radial-gradient(720px 340px at 18% -6%, rgba(255,255,255,.03), transparent 70%),
     radial-gradient(900px 460px at 105% 12%, rgba(56,72,102,.14), transparent 70%),
     linear-gradient(180deg,#0b0e14 0%, #0d1118 100%); }
 .wrap { max-width:980px; margin:0 auto; padding:40px 28px 60px; position:relative; }
 /* ---------- header ---------- */
 header { display:flex; align-items:center; gap:16px; margin-bottom:30px; }
-header .jar { filter:drop-shadow(0 10px 34px color-mix(in srgb,VARACC 42%,transparent)); }
+header .jar { filter:drop-shadow(0 10px 34px rgba(0,0,0,.42)); }
 header .titles h1 { font-size:23px; color:#f4f7fb; letter-spacing:-.02em; display:flex; align-items:center; gap:10px; }
 header .titles .tag { font-size:.62rem; font-weight:700; letter-spacing:.13em; color:#8b98ab;
   border:1px solid #262f3e; background:#131924; padding:3px 9px; border-radius:999px; text-transform:uppercase; }
@@ -221,9 +287,9 @@ header .grow { flex:1; }
 .btn { display:inline-flex; align-items:center; gap:8px; border:none; border-radius:12px; cursor:pointer;
   font:inherit; font-weight:620; transition:transform .1s, filter .12s, background .12s; }
 .btn:active { transform:translateY(1px); }
-.btn.create { background:linear-gradient(135deg,VARACC,color-mix(in srgb,VARACC 72%,#fff 10%));
-  color:#131318; padding:12px 22px; font-size:14px;
-  box-shadow:0 8px 28px color-mix(in srgb,VARACC 36%,transparent); }
+.btn.create { background:VARACC;
+  color:#131318; padding:12px 22px; font-size:14px; font-weight:800;
+  box-shadow:0 8px 28px rgba(0,0,0,.5); }
 .btn.create:hover { filter:brightness(1.09); }
 .btn.create.busy { opacity:.7; pointer-events:none; }
 /* ---------- search ---------- */
@@ -232,7 +298,7 @@ header .grow { flex:1; }
 #q { width:100%; background:#12161f; border:1.5px solid #202836; color:#e6edf3; font:inherit; font-size:14px;
   padding:13px 18px 13px 44px; border-radius:13px; outline:none; transition:border-color .15s, box-shadow .15s; }
 #q::placeholder { color:#566070; }
-#q:focus { border-color:VARACC; box-shadow:0 0 0 4px color-mix(in srgb,VARACC 15%,transparent); }
+#q:focus { border-color:VARACC; box-shadow:0 0 0 4px rgba(255,255,255,.06); }
 .nq { text-align:center; color:#5d6980; font-size:.8rem; margin-top:-16px; margin-bottom:22px; }
 /* ---------- the shelf ---------- */
 .shelf-title { display:flex; align-items:baseline; gap:10px; margin:26px 2px 14px; }
@@ -244,14 +310,13 @@ header .grow { flex:1; }
   background:linear-gradient(160deg, rgba(255,255,255,.045), rgba(255,255,255,.015));
   border:1px solid #1d2431; backdrop-filter:blur(6px);
   transition:transform .16s ease, border-color .16s, box-shadow .16s; }
-.card:hover { transform:translateY(-4px); border-color:color-mix(in srgb,VARC 55%,#2a3446);
-  box-shadow:0 22px 48px -18px rgba(0,0,0,.75), 0 0 0 1px color-mix(in srgb,VARC 25%,transparent); }
+.card:hover { transform:translateY(-4px); border-color:var(--VARC); }
 .card .halo { position:absolute; top:-60px; right:-70px; width:210px; height:210px; border-radius:50%;
-  background:radial-gradient(closest-side, color-mix(in srgb,VARC 26%,transparent), transparent); }
+  background:radial-gradient(closest-side, VARC, transparent); opacity:.5; }
 .card .row1 { display:flex; align-items:center; gap:15px; position:relative; }
 .card .glyph { width:54px; height:54px; border-radius:17px; flex-shrink:0; display:flex; align-items:center;
-  justify-content:center; background:linear-gradient(150deg, color-mix(in srgb,VARC 30%,#10151f), #10151f);
-  border:1px solid color-mix(in srgb,VARC 40%,#1a2230); box-shadow:inset 0 1px 0 rgba(255,255,255,.06); }
+  justify-content:center; background:linear-gradient(150deg, VARC, #10151f);
+  border:1px solid var(--VARC); box-shadow:inset 0 1px 0 rgba(255,255,255,.06); }
 .card .nm { font-weight:680; font-size:16px; color:#f2f6fb; letter-spacing:-.01em;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
 .card .ago { color:#718093; font-size:.75rem; margin-top:2px; }
@@ -266,9 +331,10 @@ header .grow { flex:1; }
   font-weight:560; padding:8px 15px; border-radius:10px; cursor:pointer;
   transition:background .12s, border-color .12s, color .12s; display:inline-flex; align-items:center; gap:7px; }
 .abtn:hover { background:#1a2130; border-color:#313d51; }
-.abtn.launch { background:color-mix(in srgb,VARC 88%,#000); border-color:color-mix(in srgb,VARC 70%,#000);
-  color:#0c0f14; font-weight:660; }
-.abtn.launch:hover { filter:brightness(1.14); }
+.abtn.launch { background:var(--VARCB); border-color:var(--VARCB);
+  color:#fff; font-weight:700;
+  text-shadow:0 1px 2px rgba(0,0,0,.35); }
+.abtn.launch:hover { filter:brightness(1.18); }
 .abtn.del:hover { color:#ff8f85; border-color:#4b2321; background:#1d1113; }
 /* ---------- empty ---------- */
 .empty { grid-column:1/-1; text-align:center; padding:74px 20px 60px; }
@@ -286,8 +352,8 @@ header .grow { flex:1; }
 #panel.on { transform:translateX(0); }
 #panel .ph { display:flex; align-items:center; gap:14px; padding:22px 22px 18px; border-bottom:1px solid #1a2130; }
 #panel .ph .glyph { width:46px; height:46px; border-radius:14px; display:flex; align-items:center;
-  justify-content:center; background:linear-gradient(150deg,color-mix(in srgb,PC 30%,#10151f),#10151f);
-  border:1px solid color-mix(in srgb,PC 40%,#1a2230); }
+  justify-content:center; background:linear-gradient(150deg,var(--PC),#10151f 130%);
+  border:1px solid var(--PC); }
 #panel .ph .tt { font-size:15px; font-weight:680; color:#f2f6fb; }
 #panel .ph .st { color:#718093; font-size:.74rem; margin-top:1px; }
 #panel .pclose { margin-left:auto; background:none; border:none; color:#5d6980; font-size:17px;
@@ -300,16 +366,18 @@ header .grow { flex:1; }
 #panel input[type=text] { width:100%; background:#12161f; border:1.5px solid #202836; color:#e6edf3;
   font:inherit; font-size:14px; padding:12px 15px; border-radius:11px; outline:none;
   transition:border-color .15s, box-shadow .15s; }
-#panel input[type=text]:focus { border-color:PC; box-shadow:0 0 0 4px color-mix(in srgb,PC 16%,transparent); }
+#panel input[type=text]:focus { border-color:var(--PC); }
 #panel .tip { color:#566070; font-size:.72rem; margin-top:7px; line-height:1.5; }
 /* swatches */
 .swatches { display:grid; grid-template-columns:repeat(8,1fr); gap:10px; }
 .sw { aspect-ratio:1; border-radius:12px; border:2px solid transparent; cursor:pointer; padding:0;
   outline:none; position:relative; transition:transform .12s, border-color .12s; }
 .sw:hover { transform:scale(1.09); }
-.sw.on { border-color:#e6edf3; box-shadow:0 4px 18px color-mix(in srgb,PC 45%,transparent); }
-.sw.on::after { content:'✓'; position:absolute; inset:0; display:flex; align-items:center;
-  justify-content:center; color:#0c0f14; font-weight:800; font-size:.9rem; }
+.sw.on { border-color:#e6edf3; }
+.sw.on::after { content:''; position:absolute; inset:0; display:flex; align-items:center;
+  justify-content:center; }
+.sw.on::after { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230c0f14' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 13l5 5L20 6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat; background-position:center; background-size:60%; }
 /* save row */
 #panel .psave { padding:18px 22px; border-top:1px solid #1a2130; display:flex; gap:12px; }
 #panel .psave .btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
@@ -324,10 +392,17 @@ header .grow { flex:1; }
 .danger .btn:hover { background:#241316; border-color:#5b2a28; }
 .foot { margin-top:44px; text-align:center; color:#4a5568; font-size:.75rem; }
 .foot code { color:#7c8899; background:#12161f; padding:1px 6px; border-radius:5px; }
+/* inline SVG icon sizing */
+svg.ic { vertical-align:-2px; flex-shrink:0; }
+.card .badge svg { color:#7c8899; }
+.abtn svg, .btn svg { color:inherit; }
+.abtn.launch svg { color:#fff; opacity:.9; }
 /* toast handled by JarBrowser.toast */
 "#;
 
     // substitute accent vars: VARACC=accent, VARC/PC set per-card
+    // NOTE: color-mix() is unreliable in older WebKitGTK; all mixes are
+    // precomputed here as concrete hexes via mix_hex().
     let extra = extra
         .replace("VARACC", accent)
         .replace("6c7避89; color:#6c7889", "6c7889"); // (guard against stray char)
@@ -350,7 +425,7 @@ header .grow { flex:1; }
             })
             .collect();
         cards.push_str(&format!(
-            r#"<div class="card" style="--VARC:{c}" data-search="{n} {nl}" data-name="{n}" data-color="{ci}" data-created="{cr}" data-vault="{v}" data-sites="{s}">
+            r#"<div class="card" style="--VARC:{c};--VARCB:{cbg}" data-search="{n} {nl}" data-name="{n}" data-color="{ci}" data-created="{cr}" data-vault="{v}" data-sites="{s}">
   <div class="halo"></div>
   <div class="row1">
     <div class="glyph">{jar}</div>
@@ -360,27 +435,30 @@ header .grow { flex:1; }
     </div>
   </div>
   <div class="badges">
-    <span class="badge">🔑 <b>{v}</b>&nbsp;logins</span>
-    <span class="badge">🌐 <b>{s}</b>&nbsp;sites</span>
-    <span class="badge">📁 <b>{sz}</b>&nbsp;MB data</span>
+    <span class="badge">{ikey}<b>{v}</b>&nbsp;logins</span>
+    <span class="badge">{iglobe}<b>{s}</b>&nbsp;sites</span>
   </div>
   <div class="row2">
     <span class="hint">dblclick to launch</span>
     <div class="acts">
-      <button class="abtn edit" data-edit="{n}">✎ Edit</button>
-      <button class="abtn launch" data-cmd="launch" data-name="{n}">Launch</button>
+      <button class="abtn edit" data-edit="{n}">{ipencil}Edit</button>
+      <button class="abtn launch" data-cmd="launch" data-name="{n}">{iplay}Launch</button>
     </div>
   </div>
 </div>"#,
             c = c,
+            cbg = mix_hex(c, "#0A0D12", 0.78),
             n = esc(&inst.name),
             nl = esc(&inst.name).to_lowercase(),
             ci = inst.color,
             cr = inst.created,
             v = vault_n,
             s = sites_n,
-            sz = "—",
+            ikey = icon("key", 13),
+            iglobe = icon("globe", 13),
             jar = jar_svg(c, 34),
+            ipencil = icon("pencil", 12),
+            iplay = icon("play", 11),
             ago = if inst.created > 0 { format!("created {}", ago(inst.created)) } else { "created earlier".into() },
         ));
 
@@ -390,7 +468,7 @@ header .grow { flex:1; }
   <div class="ph">
     <div class="glyph" id="p-glyph">{jar}</div>
     <div><div class="tt">{n}</div><div class="st">jar · color {ci}</div></div>
-    <button class="pclose" id="p-close" title="Close">✕</button>
+    <button class="pclose" id="p-close" title="Close">{ix}</button>
   </div>
   <div class="pbody">
     <div class="field">
@@ -404,7 +482,7 @@ header .grow { flex:1; }
       <div class="tip">The exe's Windows icon is re-stamped to the jar color you pick.</div>
     </div>
     <div class="danger">
-      <button class="btn" id="p-del">🗑 Delete this browser…</button>
+      <button class="btn" id="p-del">{itrash}Delete this browser…</button>
     </div>
   </div>
   <div class="psave">
@@ -415,6 +493,8 @@ header .grow { flex:1; }
             n = esc(&inst.name),
             ci = inst.color,
             jar = jar_svg(c, 30),
+            ix = icon("x", 14),
+            itrash = icon("trash", 14),
             sw = swatches,
         ));
     }
@@ -438,7 +518,7 @@ header .grow { flex:1; }
       <div class="sub">{n} isolated browser{npl} — each with its own cookies &amp; passwords</div>
     </div>
     <div class="grow"></div>
-    <button class="btn create" data-cmd="create" id="create-btn">＋ New browser</button>
+    <button class="btn create" data-cmd="create" id="create-btn">{iplus} New browser</button>
   </header>
   <div class="search">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -451,6 +531,7 @@ header .grow { flex:1; }
 <div id="veil"></div>
 <aside id="panel" aria-hidden="true"></aside>"#,
         jar = jar_svg(accent, 46),
+        iplus = icon("plus", 15),
         n = instances.len(),
         npl = if instances.len() == 1 { "" } else { "s" },
         root = esc(app.root.to_string_lossy().as_ref()),
@@ -553,7 +634,7 @@ document.addEventListener('click', function (e) {{
   if (el && !el.classList.contains('busy')) {{
     el.classList.add('busy');
     el.dataset.old = el.innerHTML;
-    el.innerHTML = '⏳ brewing…';
+    el.innerHTML = '<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg> brewing…';
     setTimeout(function () {{
       if (document.body.contains(el)) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
     }}, 4000);
@@ -583,7 +664,7 @@ html,body { height:100%; }
   cursor:default; user-select:none; transition:background .1s; }
 .tab:hover { background:#d6dce6; }
 .tab.on { background:#fff; color:#1a2333; box-shadow:0 -1px 3px rgba(16,24,40,.06); }
-.tab .fav { width:15px; height:15px; border-radius:5px; background:color-mix(in srgb,var(--c) 22%,#fff);
+.tab .fav { width:15px; height:15px; border-radius:5px; background:var(--c); opacity:.8;
   color:var(--jb-tint); font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .tab .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }
 .tab .x { width:18px; height:18px; line-height:16px; text-align:center; border-radius:6px;
@@ -603,7 +684,7 @@ html,body { height:100%; }
   background:#eff2f8; border-radius:999px; padding:0 5px 0 16px;
   border:1.5px solid transparent; transition:background .15s,border-color .15s,box-shadow .15s; }
 #omni:focus-within { background:#fff; border-color:var(--jb);
-  box-shadow:0 0 0 4px color-mix(in srgb,var(--jb) 16%,transparent); }
+  box-shadow:0 0 0 4px rgba(127,127,127,.16); }
 #omni svg { color:#7b8494; flex-shrink:0; }
 #url { flex:1; min-width:0; border:none; outline:none; background:transparent;
   font:inherit; font-size:13.5px; color:#1a2333; }
@@ -612,7 +693,7 @@ html,body { height:100%; }
   display:flex; align-items:center; justify-content:center; color:#3c4658; font-size:15px; }
 .act:hover { background:#eef1f7; }
 #jarbtn { display:flex; align-items:center; gap:6px; padding:3px 12px 3px 4px; border-radius:999px;
-  background:color-mix(in srgb,var(--jb) 15%,#fff); font-weight:620; font-size:12px; color:var(--jb-tint); }
+  background:#EEF1F7; font-weight:620; font-size:12px; color:var(--jb-tint); }
 #jarbtn:hover { filter:brightness(.97); }
 "#;
 
@@ -627,7 +708,7 @@ html,body { height:100%; }
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="url" placeholder="Search or type a URL" spellcheck="false" autocomplete="off"/>
     </div>
-    <button class="act" id="vault" title="Passwords (Ctrl+J)">🔑</button>
+    <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
     <button class="act" id="settings" title="Settings">⚙</button>
     <button id="jarbtn" title="New tab (home page)">{jar}<span>{name}</span></button>
   </div>
@@ -691,6 +772,7 @@ window.addEventListener('keydown', function(e){{
         ident = identity_js(app),
         jar = jar_svg(accent, 26),
         name = esc(&app.name),
+        ivault = icon("key", 15),
     )
 }
 
@@ -713,16 +795,16 @@ pub fn newtab_page(app: &jbl::App) -> String {
 
     let extra = r#"
 .start { min-height:100vh; display:flex; align-items:center; justify-content:center;
-  background:radial-gradient(1100px 480px at 50% -8%, color-mix(in srgb,var(--jb) 13%,transparent), transparent), #f7f9fd; }
+  background:radial-gradient(1100px 480px at 50% -8%, rgba(127,127,127,.10), transparent), #f7f9fd; }
 .inner { text-align:center; padding:44px 24px; width:620px; max-width:94vw; }
-.logo { filter:drop-shadow(0 14px 30px color-mix(in srgb,var(--jb) 40%,transparent)); }
+.logo { filter:drop-shadow(0 14px 30px rgba(0,0,0,.25)); }
 h1 { margin:16px 0 3px; font-size:29px; }
 .sub { color:var(--sub); font-size:.9rem; margin:0 0 28px; }
 .qwrap { position:relative; }
 #q { width:100%; font:inherit; font-size:16.5px; padding:15px 54px 15px 21px;
   border:2px solid #dbe0ea; border-radius:15px; outline:none; background:#fff;
   transition:border-color .15s, box-shadow .15s; }
-#q:focus { border-color:var(--jb); box-shadow:0 0 0 4px color-mix(in srgb,var(--jb) 15%,transparent); }
+#q:focus { border-color:var(--jb); box-shadow:0 0 0 4px rgba(127,127,127,.15); }
 .qwrap svg { position:absolute; right:19px; top:50%; transform:translateY(-50%); color:#9aa3b2; }
 .engines { display:flex; gap:6px; justify-content:center; margin-top:14px; flex-wrap:wrap; }
 .eng { padding:6px 15px; border-radius:999px; background:#eef1f7; color:#47536b;
@@ -746,9 +828,9 @@ h1 { margin:16px 0 3px; font-size:29px; }
   </div>
   <div class="engines">{chips}</div>
   <div class="quick">
-    <button class="btn" data-cmd="vault">🔑 Passwords ({vn})</button>
-    <button class="btn" data-cmd="sitedata">🍪 Site data ({sn})</button>
-    <button class="btn" data-cmd="settings">⚙ Settings</button>
+    <button class="btn" data-cmd="vault">{ikey3} Passwords ({vn})</button>
+    <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
+    <button class="btn" data-cmd="settings">{igear} Settings</button>
   </div>
   <div class="stats"><span><b>{vn}</b> saved logins</span><span><b>{sn}</b> sites visited</span></div>
   <p class="foot">Data folder: <code>{data}</code></p>
@@ -773,6 +855,9 @@ document.getElementById('q').focus();
         sn = sites_n,
         data = esc(app.profile.to_string_lossy().as_ref()),
         ident = identity_js(app),
+        ikey3 = icon("key", 14),
+        icookie = icon("browser", 14),
+        igear = icon("shield", 14),
     )
 }
 
@@ -835,7 +920,7 @@ pub fn vault_page(app: &jbl::App) -> String {
   border-radius:13px; margin-bottom:9px; background:#fbfcfe; transition:border-color .12s; }
 .vrow:hover { border-color:#d5dcea; }
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
-  background:color-mix(in srgb,var(--jb) 12%,#fff); color:var(--jb-tint);
+  background:#EEF1F7; color:var(--jb-tint);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
 .info { flex:1; min-width:0; }
 .host { font-weight:640; font-size:.95rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -850,13 +935,13 @@ pub fn vault_page(app: &jbl::App) -> String {
     format!(
         r#"{shell}<div class="wrap">
   <div class="head">
-    <h1>🔑 Passwords <span class="hint" style="font-weight:400">{n} saved</span></h1>
+    <h1>{ikey2} Passwords <span class="hint" style="font-weight:400">{n} saved</span></h1>
     <button class="btn" data-cmd="home">← Back</button>
   </div>
   <div class="card">
     <input id="filter" placeholder="Search passwords…"/>
     {rows}
-    <p class="hint sec">🔐 Sealed with Windows DPAPI (per-user encryption, like Chrome). On login pages your username and password are filled in automatically.</p>
+    <p class="hint sec">Sealed with {seal} (per-user encryption, like Chrome). On login pages your username and password are filled in automatically.</p>
   </div>
 </div>
 <script>
@@ -875,6 +960,8 @@ document.getElementById('filter').addEventListener('input', function () {{
         shell = shell("Passwords", accent, extra),
         rows = rows,
         n = vault.len(),
+        ikey2 = icon("key", 17),
+        seal = if cfg!(windows) { "Windows DPAPI" } else { "AES-256-GCM" },
         ident = identity_js(app),
     )
 }
@@ -1036,7 +1123,7 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 .srow { display:flex; align-items:center; gap:14px; padding:12px 15px; border:1px solid var(--line);
   border-radius:13px; margin-bottom:9px; background:#fbfcfe; }
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
-  background:color-mix(in srgb,var(--jb) 12%,#fff); color:var(--jb-tint);
+  background:#EEF1F7; color:var(--jb-tint);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
 .info { flex:1; min-width:0; }
 .host { font-weight:640; font-size:.95rem; }
@@ -1398,17 +1485,17 @@ mod dump_tests {
         std::fs::create_dir_all(&sandbox).unwrap();
         let marker = jbl::MARKER;
         for name in ["Zephyr42", "Magma88", "Willow17"] {
-            let p = sandbox.join(format!("{}.exe", name));
+            let p = jbl::exe_file(&sandbox, name);
             std::fs::write(&p, b"MZfake").unwrap();
             let mut d = std::fs::read(&p).unwrap();
             d.extend_from_slice(marker);
             std::fs::write(&p, d).unwrap();
         }
-        let lp = sandbox.join("JarBrowser.exe");
+        let lp = jbl::exe_file(&sandbox, "JarBrowser");
         std::fs::write(&lp, b"MZfake").unwrap();
 
         let launcher_app = jbl::App::init(lp.clone());
-        let browser_app = jbl::App::init(sandbox.join("Zephyr42.exe"));
+        let browser_app = jbl::App::init(jbl::exe_file(&sandbox, "Zephyr42"));
 
         // seed one real instance + data so pages look realistic
         let inst = jbl::create_instance(&launcher_app, Some("Bolt7"), Some(4)).unwrap();

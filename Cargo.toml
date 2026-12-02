@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "3.0.0"
+version = "3.3.0"
 edition = "2021"
 description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"
@@ -19,10 +19,15 @@ serde_json = "1"
 rand = "0.8"
 base64 = "0.23"
 
-# GUI stack only exists on Windows builds (keeps `cargo test --lib` GTK-free on Linux)
-[target.'cfg(windows)'.dependencies]
+# GUI stack: Windows (WebView2) and Linux (WebKitGTK) both build the full UI.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 wry = "0.58.2"
 tao = "0.38.0"
+
+[target.'cfg(not(windows))'.dependencies]
+aes-gcm = "0.10"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",

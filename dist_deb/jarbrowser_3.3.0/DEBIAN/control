@@ -1,0 +1,13 @@
+Package: jarbrowser
+Version: 3.3.0
+Section: web
+Priority: optional
+Architecture: amd64
+Depends: libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-0, libgtk-3-0t64 | libgtk-3-0
+Maintainer: Daronely <daronely@users.noreply.github.com>
+Description: Launcher + tabbed multi-profile browser (each jar isolated)
+ JarBrowser copies its own binary into sibling executables — each with a
+ random name and jar color — and every one keeps its own cookies, sessions,
+ logins and passwords. Windows uses WebView2 + DPAPI; Linux uses WebKitGTK
+ and an AES-256-GCM vault at ~/.local/share/jarbrowser/vault.key.
+ Each created browser opens as a tabbed window.

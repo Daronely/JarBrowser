@@ -22,8 +22,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// them even in a folder full of other exes.
 pub const MARKER: &[u8] = b"JARBROWSER-INSTANCE-MARKER-v1";
 
+/// Executable extension per platform ("" on Linux).
+pub fn exe_ext() -> String {
+    if cfg!(windows) { ".exe".into() } else { String::new() }
+}
+
+/// A family executable path: dir + name + platform extension.
+pub fn exe_file(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{}{}", name, exe_ext()))
+}
+
 /// Root data directory on C: (fallback %LOCALAPPDATA% if C: is unwritable).
+/// Data root. Windows: C:\JarBrowser. Linux: ~/.local/share/jarbrowser.
+#[cfg(windows)]
 pub const ROOT_DIR: &str = "C:\\JarBrowser";
+/// Linux data root (overridable with $JARBROWSER_HOME).
+#[cfg(not(windows))]
+pub const ROOT_DIR: &str = "";
 
 /// 16 jar colors (hex, RRGGBB). Index 0 = default launcher amber.
 pub const PALETTE: [&str; 16] = [
@@ -130,12 +145,18 @@ impl App {
             .to_string();
         let name = sanitize(&raw_stem);
 
-        // Prefer C:\JarBrowser; fall back to %LOCALAPPDATA% when unwritable.
-        let c_root = PathBuf::from(ROOT_DIR);
-        let (root, root_is_fallback) = match ensure_writable_dir(&c_root) {
-            true => (c_root, false),
-            false => (fallback_root(), true),
+        // Windows prefers C:\JarBrowser, falls back to %LOCALAPPDATA%.
+        // Linux always uses the XDG data home.
+        #[cfg(windows)]
+        let (root, root_is_fallback) = {
+            let c_root = PathBuf::from(ROOT_DIR);
+            match ensure_writable_dir(&c_root) {
+                true => (c_root, false),
+                false => (fallback_root(), true),
+            }
         };
+        #[cfg(not(windows))]
+        let (root, root_is_fallback) = (fallback_root(), false);
         let _ = fs::create_dir_all(root.join("profiles"));
         let _ = fs::create_dir_all(root.join("bin"));
         let _ = fs::create_dir_all(root.join("logs"));
@@ -347,7 +368,9 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     if let Ok(rd) = fs::read_dir(&app.exe_dir) {
         for e in rd.flatten() {
             let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("exe") {
+            let is_family = path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("exe")) == Some(true)
+                || (cfg!(not(windows)) && path.extension().is_none() && path.is_file());
+            if !is_family {
                 continue;
             }
             if !has_marker(&path) {
@@ -401,7 +424,7 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
         }
     };
 
-    let target = app.exe_dir.join(format!("{}.exe", name));
+    let target = exe_file(&app.exe_dir, &name);
     if target.exists() {
         return Err(format!("An exe named \"{}\" already exists here.", name));
     }
@@ -439,9 +462,9 @@ pub fn delete_instance(app: &App, name: &str) -> Result<(), String> {
     if name.eq_ignore_ascii_case(&app.name) {
         return Err("The launcher cannot delete itself.".into());
     }
-    let exe = app.exe_dir.join(format!("{}.exe", name));
+    let exe = exe_file(&app.exe_dir, name);
     if !exe.exists() {
-        return Err(format!("{}.exe not found.", name));
+        return Err(format!("\"{}\" not found.", name));
     }
     fs::remove_file(&exe).map_err(|e| format!("Could not delete the exe: {}", e))?;
     let data = app.root.join("profiles").join(name);
@@ -482,11 +505,11 @@ pub fn rename_instance(
         return Err(format!("\"{}\" is already taken by another browser.", want));
     }
 
-    let old_exe = app.exe_dir.join(format!("{}.exe", old));
+    let old_exe = exe_file(&app.exe_dir, old);
     if !old_exe.exists() {
-        return Err(format!("{}.exe not found.", old));
+        return Err(format!("\"{}\" not found.", old));
     }
-    let new_exe = app.exe_dir.join(format!("{}.exe", want));
+    let new_exe = exe_file(&app.exe_dir, &want);
     fs::rename(&old_exe, &new_exe)
         .map_err(|e| format!("Could not rename the exe: {}", e))?;
 
@@ -548,9 +571,9 @@ pub fn set_instance_color(
     if name.eq_ignore_ascii_case(&app.name) {
         return Err("The launcher cannot change its own color here.".into());
     }
-    let exe = app.exe_dir.join(format!("{}.exe", name));
+    let exe = exe_file(&app.exe_dir, name);
     if !exe.exists() {
-        return Err(format!("{}.exe not found.", name));
+        return Err(format!("\"{}\" not found.", name));
     }
     let c = color % 16;
     icon_swapper(&exe, c)?;
@@ -667,6 +690,7 @@ fn sanitize(stem: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn fallback_root() -> PathBuf {
     let la = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
         std::env::var("USERPROFILE")
@@ -676,6 +700,25 @@ fn fallback_root() -> PathBuf {
     PathBuf::from(la).join("JarBrowser")
 }
 
+#[cfg(not(windows))]
+fn fallback_root() -> PathBuf {
+    // XDG data home, honoring $JARBROWSER_HOME as an escape hatch
+    if let Ok(h) = std::env::var("JARBROWSER_HOME") {
+        if !h.is_empty() {
+            return PathBuf::from(h);
+        }
+    }
+    let xdg = std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty());
+    let base = match xdg {
+        Some(x) => PathBuf::from(x),
+        None => std::env::var("HOME")
+            .map(|h| PathBuf::from(h).join(".local/share"))
+            .unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    base.join("jarbrowser")
+}
+
+#[cfg(windows)]
 fn ensure_writable_dir(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
@@ -794,7 +837,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("sandbox")).unwrap();
         let mk = |n: &str| {
-            let p = tmp.join("sandbox").join(format!("{}.exe", n));
+            let p = exe_file(&tmp.join("sandbox"), n);
             let mut d = b"MZfake".to_vec();
             d.extend_from_slice(MARKER);
             fs::write(&p, d).unwrap();
@@ -810,13 +853,13 @@ mod tests {
 
         // rename: exe + data dir + registry all move
         let noop_swapper = |p: &Path, _c: usize| -> Result<(), String> {
-            assert!(p.to_string_lossy().ends_with("Rename9.exe"));
+            assert!(p.file_stem().and_then(|s| s.to_str()) == Some("Rename9"));
             Ok(())
         };
         let renamed = rename_instance(&app, "Bolt7", "Rename9", &noop_swapper).unwrap();
         assert_eq!(renamed, "Rename9");
-        assert!(app.exe_dir.join("Rename9.exe").exists());
-        assert!(!app.exe_dir.join("Bolt7.exe").exists());
+        assert!(exe_file(&app.exe_dir, "Rename9").exists());
+        assert!(!exe_file(&app.exe_dir, "Bolt7").exists());
         assert!(app.root.join("profiles").join("Rename9").exists());
         assert!(!app.root.join("profiles").join("Bolt7").exists());
         assert!(list_instances(&app).iter().any(|i| i.name == "Rename9"));

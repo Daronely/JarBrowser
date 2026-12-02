@@ -1,0 +1,11 @@
+prefix=/usr
+includedir=${prefix}/include
+libdir=${prefix}/lib/x86_64-linux-gnu
+
+Name: harfbuzz-icu
+Description: HarfBuzz text shaping library ICU integration
+Version: 10.2.0
+Requires: harfbuzz =  10.2.0
+Requires.private: icu-uc >=  49.0
+Libs: -L${libdir} -lharfbuzz-icu
+Cflags: -I${includedir}/harfbuzz
