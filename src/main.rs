@@ -710,6 +710,39 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
         }
 
         // ---- vault actions ----
+        "pwdsave2" => {
+            // manual entry from the vault page form
+            let host = str_of("host");
+            let user = str_of("user");
+            let pass = str_of("pass");
+            if host.is_empty() || pass.is_empty() {
+                let _ = eval(&w.chrome, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
+                return;
+            }
+            let host = jbl::host_of(&format!("https://{}", host.trim_matches('/')));
+            let host = if host.is_empty() { str_of("host").trim().to_string() } else { host };
+            match encrypt_pw(pass) {
+                Ok(enc) => {
+                    app.vault_upsert(jbl::VaultEntry {
+                        host: host.clone(),
+                        url: format!("https://{}", host),
+                        user: if user.is_empty() { "(manual)".into() } else { user.to_string() },
+                        enc,
+                        title: "Saved manually".into(),
+                        created: jbl::now(),
+                        used: 0,
+                    });
+                    w.render_internal(app, ui::vault_page(app), "Passwords");
+                    toast(&w.chrome, &format!("Saved login for {}", host), true);
+                }
+                Err(e) => {
+                    let _ = eval(&w.chrome, &format!(
+                        "if(window.__jarbAF)__jarbAF.error({});",
+                        jstr(&e)
+                    ));
+                }
+            }
+        }
         "pwddel" => {
             let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
             if app.vault_remove(idx) {
@@ -874,7 +907,8 @@ fn tab_msg(
             return;
         }
         "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
-        | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwdreveal" | "pwddel" => {
+        | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwdreveal" | "pwddel"
+        | "pwdsave2" => {
             let w = wins.get_mut(&wid).unwrap();
             let proxy = current_proxy();
             chrome_msg(app, &proxy, w, payload);

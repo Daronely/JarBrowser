@@ -141,6 +141,7 @@ fn shell(title: &str, accent: &str, extra: &str) -> String {
     let a_tint = mix_hex(accent, "#1B2432", 0.55);
     let a_sel = rgba_of(accent, 0.30);
     let a_sh = rgba_of(accent, 0.35);
+    #[allow(unused_variables)]
     let a_glow = rgba_of(accent, 0.07);
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
@@ -193,6 +194,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
 
 fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
     let a_sel = rgba_of(accent, 0.40);
+    #[allow(unused_variables)]
     let a_glow = rgba_of(accent, 0.07);
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
@@ -459,7 +461,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
             jar = jar_svg(c, 34),
             ipencil = icon("pencil", 12),
             iplay = icon("play", 11),
-            ago = if inst.created > 0 { format!("created {}", ago(inst.created)) } else { "created earlier".into() },
+            ago = if inst.created > 0 { format!("created {}", ago(inst.created)) } else { "from an earlier brew".into() },
         ));
 
         // the edit panel template for this instance (filled into #panel)
@@ -502,7 +504,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
         cards = r#"<div class="empty">
   <div class="jar">JAREMPTY</div>
   <h3>Your cellar is empty</h3>
-  <p>Create your first browser — it takes one click and gets its own jar color.</p>
+  <p>Brew your first jar — one click, its own name, its own color, its own life.</p>
 </div>"#
             .replace("JAREMPTY", &jar_svg(accent, 64))
             .to_string();
@@ -518,7 +520,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
       <div class="sub">{n} isolated browser{npl} — each with its own cookies &amp; passwords</div>
     </div>
     <div class="grow"></div>
-    <button class="btn create" data-cmd="create" id="create-btn">{iplus} New browser</button>
+    <button class="btn create" data-cmd="create" id="create-btn">{iplus} New jar</button>
   </header>
   <div class="search">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -541,7 +543,6 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
     let page = shell_dark("JarBrowser", accent, &extra);
     format!(
         r#"{page}{body}<script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
 
@@ -634,7 +635,7 @@ document.addEventListener('click', function (e) {{
   if (el && !el.classList.contains('busy')) {{
     el.classList.add('busy');
     el.dataset.old = el.innerHTML;
-    el.innerHTML = '<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg> brewing…';
+    el.innerHTML = '<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg> sealing a fresh jar…';
     setTimeout(function () {{
       if (document.body.contains(el)) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
     }}, 4000);
@@ -659,21 +660,29 @@ html,body { height:100%; }
   background:linear-gradient(#e8ecf4,#dee3ec); font-size:13px; }
 /* tab strip */
 #tabs { display:flex; align-items:flex-end; gap:5px; padding:7px 10px 0; overflow:hidden; }
+/* hand cursor on every clickable control */
+button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
+[data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo { cursor:pointer; }
 .tab { display:flex; align-items:center; gap:8px; height:33px; flex:0 1 200px; min-width:90px;
   padding:0 6px 0 12px; border-radius:9px 9px 0 0; background:#c9cfd9; color:#414c5e;
-  cursor:default; user-select:none; transition:background .1s; }
+  cursor:pointer; user-select:none; transition:background .1s; }
 .tab:hover { background:#d6dce6; }
 .tab.on { background:#fff; color:#1a2333; box-shadow:0 -1px 3px rgba(16,24,40,.06); }
 .tab .fav { width:15px; height:15px; border-radius:5px; background:var(--c); opacity:.8;
   color:var(--jb-tint); font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .tab .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }
-.tab .x { width:18px; height:18px; line-height:16px; text-align:center; border-radius:6px;
-  font-size:14px; color:#5d6a80; flex-shrink:0; display:none; }
+.tab .x { width:20px; height:20px; border-radius:6px; border:none; background:transparent;
+  color:#5d6a80; flex-shrink:0; display:none; padding:0;
+  align-items:center; justify-content:center; font:inherit; }
+.tab .x svg { display:block; }
 .tab:hover .x, .tab.on .x { display:block; }
 .tab .x:hover { background:#b7bfcc; color:#222; }
-#newtab { width:32px; height:27px; border-radius:8px; text-align:center; line-height:25px;
-  color:#414c5e; font-size:18px; flex-shrink:0; }
-#newtab:hover { background:#d6dce6; }
+.tab .x:active { transform:scale(.88); }
+#newtab { width:32px; height:27px; border-radius:8px; text-align:center;
+  display:flex; align-items:center; justify-content:center; align-self:center; flex-shrink:0;
+  color:#414c5e; background:transparent; border:none; font:inherit; }
+#newtab:hover { background:#d6dce6; color:#1a2333; }
+#newtab:active { transform:scale(.93); }
 /* toolbar */
 #bar { display:flex; align-items:center; gap:6px; background:#fff; padding:7px 10px;
   box-shadow:0 1px 3px rgba(20,28,45,.07); }
@@ -706,7 +715,7 @@ html,body { height:100%; }
     <button class="nav" id="reload" title="Reload (Ctrl+R)">⟳</button>
     <div id="omni">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="url" placeholder="Search or type a URL" spellcheck="false" autocomplete="off"/>
+      <input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"/>
     </div>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
     <button class="act" id="settings" title="Settings">⚙</button>
@@ -714,7 +723,6 @@ html,body { height:100%; }
   </div>
 </div>
 <script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
 var TABS=[], ACTIVE=0;
@@ -727,10 +735,11 @@ function render(){{
     var t=TABS[i], d=document.createElement('div');
     d.className='tab'+(i===ACTIVE?' on':'');
     d.setAttribute('data-i', i);
-    d.innerHTML='<span class="fav">'+letter(t.url)+'</span><span class="t">'+esc(t.title||'New Tab')+'</span><span class="x" data-x="'+i+'">×</span>';
+    d.innerHTML='<span class="fav">'+letter(t.url)+'</span><span class="t">'+esc(t.title||'New Tab')+'</span><button class="x" data-x="'+i+'" title="Close tab (Ctrl+W)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
     box.appendChild(d);
   }}
-  var nt=document.createElement('div'); nt.id='newtab'; nt.title='New tab (Ctrl+T)'; nt.textContent='+';
+  var nt=document.createElement('button'); nt.id='newtab'; nt.type='button'; nt.title='New tab (Ctrl+T)';
+  nt.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
   box.appendChild(nt);
   if (document.activeElement !== el('url') && TABS[ACTIVE]) {{ el('url').value = TABS[ACTIVE].url || ''; }}
 }}
@@ -821,9 +830,9 @@ h1 { margin:16px 0 3px; font-size:29px; }
         r#"{shell}<div class="start"><div class="inner">
   <div class="logo">{jar}</div>
   <h1>{name}</h1>
-  <p class="sub">Your isolated jar — cookies, sessions &amp; passwords stay in here.</p>
+  <p class="sub">One jar, one identity — cookies, logins and history never mix with the others.</p>
   <div class="qwrap">
-    <input id="q" type="text" placeholder="Search the web or type a URL" autocomplete="off" spellcheck="false"/>
+    <input id="q" type="text" placeholder="Where to? Type a URL or search" autocomplete="off" spellcheck="false"/>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
   </div>
   <div class="engines">{chips}</div>
@@ -832,11 +841,10 @@ h1 { margin:16px 0 3px; font-size:29px; }
     <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
     <button class="btn" data-cmd="settings">{igear} Settings</button>
   </div>
-  <div class="stats"><span><b>{vn}</b> saved logins</span><span><b>{sn}</b> sites visited</span></div>
-  <p class="foot">Data folder: <code>{data}</code></p>
+  <div class="stats"><span><b>{vn}</b> logins saved</span><span><b>{sn}</b> sites visited</span></div>
+  <p class="foot">This jar lives at: <code>{data}</code></p>
 </div></div>
 <script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
 document.getElementById('q').addEventListener('keydown', function (e) {{
@@ -916,6 +924,15 @@ pub fn vault_page(app: &jbl::App) -> String {
 #filter { width:100%; font:inherit; font-size:13.5px; padding:11px 17px; margin-bottom:14px;
   border:1.5px solid #d8ddec; border-radius:11px; outline:none; transition:border-color .13s; }
 #filter:focus { border-color:var(--jb); }
+#addform { margin:12px 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
+  background:#f3f6fb; display:none; }
+#addform.open { display:block; }
+.af-row { display:flex; align-items:center; gap:10px; margin:7px 0; }
+.af-row label { width:88px; color:var(--sub); font-size:.82rem; font-weight:600; }
+.af-row input { flex:1; font:inherit; padding:8px 11px; border:1px solid var(--line); border-radius:9px; }
+.af-row input:focus { outline:none; border-color:var(--jb); }
+.af-btns { margin-top:12px; }
+#af-err { color:#b3261e; margin:8px 0 0; }
 .vrow { display:flex; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--line);
   border-radius:13px; margin-bottom:9px; background:#fbfcfe; transition:border-color .12s; }
 .vrow:hover { border-color:#d5dcea; }
@@ -939,15 +956,65 @@ pub fn vault_page(app: &jbl::App) -> String {
     <button class="btn" data-cmd="home">← Back</button>
   </div>
   <div class="card">
-    <input id="filter" placeholder="Search passwords…"/>
+    <input id="filter" placeholder="Search logins…"/>
+    <button class="btn" id="addrow-btn" data-cmd="pwdadd"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Add manually</button>
+    <div id="addform" style="display:none">
+      <div class="af-row"><label>Site</label><input id="af-host" placeholder="example.com" spellcheck="false"/></div>
+      <div class="af-row"><label>Username</label><input id="af-user" placeholder="you@example.com" spellcheck="false" autocomplete="off"/></div>
+      <div class="af-row"><label>Password</label><input id="af-pass" type="password" placeholder="••••••••" autocomplete="off"/></div>
+      <div class="af-row af-btns">
+        <button class="btn primary" id="af-save" data-cmd="pwdsave2">Save login</button>
+        <button class="btn ghost" id="af-cancel" data-cmd="pwdcancel">Cancel</button>
+      </div>
+      <p class="hint" id="af-err" style="display:none"></p>
+    </div>
     {rows}
-    <p class="hint sec">Sealed with {seal} (per-user encryption, like Chrome). On login pages your username and password are filled in automatically.</p>
+    <p class="hint sec">Sealed with {seal} — only you can open this jar. Saved logins autofill on their sites, and anything you add by hand is kept just as safe.</p>
   </div>
 </div>
 <script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
+document.getElementById('addrow-btn').addEventListener('click', function (e) {{ e.stopImmediatePropagation(); window.__jarbAF.toggle(); }});
+document.getElementById('af-cancel').addEventListener('click', function (e) {{ e.stopImmediatePropagation(); window.__jarbAF.cancel(); }});
+document.getElementById('af-save').addEventListener('click', function (e) {{ e.stopImmediatePropagation(); window.__jarbAF.send(); }});
+document.getElementById('af-pass').addEventListener('keydown', function (e) {{ if (e.key==='Enter') window.__jarbAF.send(); }});
+(function () {{
+  var form = document.getElementById('addform');
+  var btn = document.getElementById('addrow-btn');
+  function readData(extra) {{
+    var d = extra || {{}};
+    d.cmd = 'pwdsave2';
+    d.host = (document.getElementById('af-host').value || '').trim();
+    d.user = (document.getElementById('af-user').value || '').trim();
+    d.pass = document.getElementById('af-pass').value || '';
+    return d;
+  }}
+  window.__jarbAF = {{
+    toggle: function () {{
+      form.classList.toggle('open');
+      if (form.classList.contains('open')) document.getElementById('af-host').focus();
+    }},
+    cancel: function () {{
+      form.classList.remove('open');
+      ['af-host','af-user','af-pass'].forEach(function (i) {{ document.getElementById(i).value=''; }});
+      var er = document.getElementById('af-err'); er.style.display='none';
+    }},
+    send: function () {{
+      var d = readData();
+      var er = document.getElementById('af-err');
+      if (!d.host || !d.pass) {{
+        er.textContent = 'Site and password are required.';
+        er.style.display = '';
+        return;
+      }}
+      er.style.display = 'none';
+      JarBrowser.send(d);
+    }},
+    error: function (msg) {{ var er = document.getElementById('af-err'); er.textContent = msg; er.style.display=''; }},
+    done: function () {{ window.__jarbAF.cancel(); }}
+  }};
+}})();
 document.getElementById('filter').addEventListener('input', function () {{
   var v = this.value.toLowerCase();
   var rows = document.querySelectorAll('[data-search]');
@@ -1013,7 +1080,7 @@ pub fn settings_page(app: &jbl::App) -> String {
 
     format!(
         r#"{shell}<div class="wrap">
-  <div class="head"><h1>⚙ Settings</h1><button class="btn" data-cmd="home">← Back</button></div>
+  <div class="head"><h1>Settings</h1><button class="btn" data-cmd="home">← Back</button></div>
 
   <div class="card">
     <h3>Search engine</h3>
@@ -1049,7 +1116,6 @@ pub fn settings_page(app: &jbl::App) -> String {
   </div>
 </div>
 <script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
 </script></body></html>"#,
@@ -1135,7 +1201,7 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 
     format!(
         r#"{shell}<div class="wrap">
-  <div class="head"><h1>🍪 Site Data</h1><button class="btn" data-cmd="home">← Back</button></div>
+  <div class="head"><h1>Site Data</h1><button class="btn" data-cmd="home">← Back</button></div>
   <div class="card">
     <div class="summary">
       <span><b>{sn}</b> sites</span>
@@ -1147,7 +1213,6 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
   </div>
 </div>
 <script>
-if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:function(){{}}, toast:function(){{}}, copyText:function(){{}}, autofill:function(){{}}, savePrompt:function(){{}}, revealPass:function(){{}}, setIdentity:function(){{}} }}; }}
 {ident}
 JarBrowser.bind(document);
 </script></body></html>"#,
@@ -1399,7 +1464,7 @@ pub const USER_JS: &str = r##"
         var target = bestUserIn(scope);
         if (target && user) setVal(target, user);
       }
-      toast('Login autofilled — press Sign in when ready', true);
+      toast('Filled in — hit Sign in and go', true);
       send({ cmd: 'pwdused', url: location.href });
     } catch (err) {}
   }

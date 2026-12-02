@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🫙 JarBrowser 3.2
+# 🫙 JarBrowser 3.3
 
 **One exe = one browser.** A tiny, self-contained Windows app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 
