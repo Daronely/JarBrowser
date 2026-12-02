@@ -47,7 +47,7 @@ cargo build --release --locked
 powershell -ExecutionPolicy Bypass -File tools/windows-smoke.ps1
 ```
 
-خروجی `target/release/JarBrowser.exe` است. GitHub Actions کامپایل ویندوز، تست منطق ذخیره‌سازی/DPAPI و تست واقعی WebView2 را اجرا می‌کند و فقط بعد از موفقیت، فایل را در Release خصوصی منتشر می‌کند. وابستگی‌ها در `Cargo.lock` قفل شده‌اند.
+خروجی `target/release/JarBrowser.exe` است. ساخت نهایی با MSVC x64، CRT و WebView2Loader استاتیک انجام می‌شود؛ DLL همراه لازم نیست. GitHub Actions کامپایل ویندوز، کنترل importهای EXE، تست منطق ذخیره‌سازی/DPAPI و تست واقعی WebView2 را اجرا می‌کند و فقط بعد از موفقیت، فایل را در Release خصوصی منتشر می‌کند. وابستگی‌ها در `Cargo.lock` قفل شده‌اند.
 
 ## ساختار دیتا
 

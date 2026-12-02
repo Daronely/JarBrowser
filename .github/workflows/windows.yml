@@ -2,7 +2,7 @@ name: Windows build and release
 
 on:
   push:
-    branches: [main, isolated-rust]
+    branches: [isolated-rust]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,8 @@ jobs:
         run: cargo test --locked
       - name: Build portable x64 exe
         run: cargo build --release --locked
+      - name: Verify single-file executable imports
+        run: python tools/check_pe.py target/release/JarBrowser.exe
       - name: Real WebView2 isolation and restart test
         shell: pwsh
         run: ./tools/windows-smoke.ps1
