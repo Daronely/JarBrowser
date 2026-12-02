@@ -236,6 +236,8 @@ fn serve(mut stream: TcpStream) -> Result<()> {
 enum Signal {
     Loaded(usize),
     Script(usize, String),
+    UiLoaded,
+    UiMessage(String, String),
 }
 
 fn cookie_check(view: &WebView, origin: &str, account: &str) -> Result<()> {
@@ -324,16 +326,57 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
             format!("{origin}/seed/{account}")
         })?;
     }
+    let mut ui_context = WebContext::new(Some(root.join("ui-check")));
+    let ui_window = WindowBuilder::new()
+        .with_title("JarBrowser native control-panel IPC test")
+        .build(&event_loop)?;
+    let ui_load_proxy = proxy.clone();
+    let ui_ipc_proxy = proxy.clone();
+    let ui = WebViewBuilder::with_web_context(&mut ui_context)
+        .with_html(crate::app::internal_html(include_str!(
+            "../ui/manager.html"
+        )))
+        .with_navigation_handler(|url| url == "about:blank")
+        .with_new_window_req_handler(|_| false)
+        .with_on_page_load_handler(move |event, _| {
+            if matches!(event, PageLoadEvent::Finished) {
+                let _ = ui_load_proxy.send_event(Signal::UiLoaded);
+            }
+        })
+        .with_ipc_handler(move |request| {
+            let _ = ui_ipc_proxy.send_event(Signal::UiMessage(
+                request.uri().to_string(),
+                request.body().clone(),
+            ));
+        })
+        .build_as_child(&ui_window)?;
     let report = report.to_path_buf();
     let root = root.to_path_buf();
     let origin = origin.to_owned();
     let mut requested = [false; 2];
     let mut verified = [false; 2];
+    let mut ui_verified = false;
     let mut finish_at = None;
     event_loop.run(move |event, _, control_flow| {
+        let _keep_ui_alive = (&ui_window, &ui_context);
         *control_flow = finish_at.map(ControlFlow::WaitUntil).unwrap_or(ControlFlow::Wait);
         let result = (|| -> Result<()> {
             match event {
+                Event::UserEvent(Signal::UiLoaded) => {
+                    ui.evaluate_script("window.renderState({profiles:[],root:'C:\\\\JarBrowser',exe_dir:'native-smoke'});document.getElementById('createButton').click();document.getElementById('createForm').requestSubmit();")?;
+                }
+                Event::UserEvent(Signal::UiMessage(origin, message)) => {
+                    let action: serde_json::Value = serde_json::from_str(&message)?;
+                    if origin != "about:blank" || action["action"] != "create" || action.as_object().map(|o|o.len()) != Some(1) {
+                        return Err(format!("Native control-panel IPC failed: {origin}, {message}").into());
+                    }
+                    ui_verified = true;
+                    note(&report, "Native control panel: actual manager HTML rendered under CSP; create form sent {action:create} from about:blank")?;
+                    if verified.iter().all(|v|*v) {
+                        finish_at = Some(Instant::now() + Duration::from_secs(2));
+                        *control_flow = ControlFlow::WaitUntil(finish_at.unwrap());
+                    }
+                }
                 Event::UserEvent(Signal::Loaded(index)) if !requested[index] => {
                     requested[index] = true;
                     let script_proxy = proxy.clone();
@@ -378,8 +421,10 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
                             }
                         }
                         note(&report, "Both independent contexts verified at the same origin")?;
-                        finish_at = Some(Instant::now() + Duration::from_secs(2));
-                        *control_flow = ControlFlow::WaitUntil(finish_at.unwrap());
+                        if ui_verified {
+                            finish_at = Some(Instant::now() + Duration::from_secs(2));
+                            *control_flow = ControlFlow::WaitUntil(finish_at.unwrap());
+                        }
                     }
                 }
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {

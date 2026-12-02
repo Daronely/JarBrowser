@@ -138,7 +138,7 @@ fn secure_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn internal_html(html: &str) -> String {
+pub(crate) fn internal_html(html: &str) -> String {
     html.replacen("<head>","<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'\">",1)
 }
 
