@@ -191,182 +191,268 @@ fn ago(ts: u64) -> String {
 
 // ================================================================ LAUNCHER
 
-/// The launcher page — a dark, app-style manager for the user's browsers.
-/// Grid of cards (one per browser exe): dblclick to launch, inline rename,
-/// 16-color picker, delete. Search filters live. No "Open" and no launcher
-/// self-row: the launcher is only the launcher.
+/// The launcher page — "The Cellar". A dark, app-style manager for the
+/// user's browsers: glass cards on a shelf, dblclick to launch, an Edit
+/// slide-over panel for name + jar color. The launcher is ONLY a launcher.
 pub fn launcher_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let instances: Vec<jbl::InstanceInfo> = jbl::list_instances(app)
         .into_iter()
         .filter(|i| !i.name.eq_ignore_ascii_case(&app.name))
         .collect();
-    let total_vault: usize = instances
-        .iter()
-        .map(|i| {
-            jbl::App::init(i.exe_path.clone())
-                .vault()
-                .len()
-        })
-        .sum();
-    let _ = total_vault; // (kept light: stats row uses instance count only)
 
     let extra = r#"
-body { background:#0d1117; color:#e6edf3; }
-.wrap { max-width:1060px; margin:0 auto; padding:38px 26px 48px; }
-/* header */
-.top { display:flex; align-items:center; gap:14px; margin-bottom:34px; }
-.top .jar { filter:drop-shadow(0 8px 30px rgba(255,176,32,.35)); }
-.top h1 { font-size:24px; letter-spacing:-.02em; color:#f2f6fb; }
-.top .tag { margin-left:10px; font-size:.66rem; font-weight:700; letter-spacing:.09em;
-  color:#8b98ab; border:1px solid #2c3541; padding:3px 9px; border-radius:999px; text-transform:uppercase; }
-.top .grow { flex:1; }
-.create { background:#ffb020; border:none; color:#141920; font-weight:640; font-size:14px;
-  padding:13px 24px; border-radius:13px; box-shadow:0 8px 26px rgba(255,176,32,.28); }
-.create:hover { background:#ffc23f; }
-.create:active { transform:translateY(1px); }
-.create.busy { opacity:.75; pointer-events:none; }
-/* search */
-#q { width:100%; margin-bottom:24px; background:#161b26; border:1.5px solid #232b38;
-  color:#e6edf3; font:inherit; font-size:14px; padding:13px 18px 13px 44px; border-radius:13px;
-  outline:none; transition:border-color .15s,box-shadow .15s; }
-#q:focus { border-color:{accent}; box-shadow:0 0 0 4px color-mix(in srgb,{accent} 16%,transparent); }
-.searchwrap { position:relative; }
-.searchwrap svg { position:absolute; left:15px; top:50%; transform:translateY(-50%); color:#66707f; }
-/* stats */
-.stats { display:flex; gap:12px; margin:22px 0 26px; }
-.stat { flex:1; background:#11161f; border:1px solid #1e2530; border-radius:15px; padding:14px 20px; }
-.stat b { display:block; font-size:23px; font-weight:750; color:#f2f6fb; letter-spacing:-.02em; }
-.stat span { color:#7c8899; font-size:.72rem; letter-spacing:.08em; text-transform:uppercase; font-weight:650; }
-/* grid */
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:16px; }
-.card { position:relative; background:#11161f; border:1px solid #1e2530; border-radius:18px;
-  padding:22px; overflow:hidden; transition:border-color .15s, transform .15s, box-shadow .15s; }
-.card:hover { border-color:#2b3646; transform:translateY(-3px); box-shadow:0 18px 40px -20px rgba(0,0,0,.6); }
-.card::before { content:''; position:absolute; inset:0 auto 0 0; width:4px; background:var(--c);
-  opacity:.9; }
-.card .row1 { display:flex; align-items:center; gap:14px; }
-.card .glyph { width:52px; height:52px; border-radius:15px; background:color-mix(in srgb,var(--c) 16%,#11161f);
-  display:flex; align-items:center; justify-content:center; flex-shrink:0; }
-.card .name { font-weight:680; font-size:15.5px; color:#f2f6fb; outline:none;
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px; border-radius:7px; padding:1px 6px; margin-left:-6px; }
-.card .name:focus { background:#161b26; box-shadow:0 0 0 2px color-mix(in srgb,var(--c) 55%,transparent); }
-.card .name[contenteditable] { cursor:text; }
-.card .ago { color:#7c8899; font-size:.74rem; margin-top:3px; }
-.card .row2 { display:flex; align-items:center; justify-content:space-between; margin-top:18px; }
-.meta { color:#8b98ab; font-size:.76rem; }
-.card .acts { display:flex; gap:8px; }
-.abtn { background:#161b26; border:1px solid #242c3a; color:#c4cdd8; font:inherit; font-size:12.5px;
-  font-weight:560; padding:8px 14px; border-radius:10px; cursor:pointer; transition:background .12s,border-color .12s; }
-.abtn:hover { background:#1c2430; border-color:#333d4e; }
-.abtn.launch { background:var(--c); border-color:var(--c); color:#0e1116; font-weight:660; }
-.abtn.launch:hover { filter:brightness(1.12); }
-.abtn.del:hover { color:#ff8f85; border-color:#5b2a28; background:#241517; }
-/* color dots */
-.dots { display:flex; gap:6px; margin-top:18px; padding-top:16px; border-top:1px solid #1a212c; }
-.dots .lbl { color:#5d6980; font-size:.7rem; margin-right:4px; letter-spacing:.04em; }
-.dot { width:19px; height:19px; border-radius:50%; border:2px solid transparent; cursor:pointer;
-  outline:none; padding:0; transition:transform .1s; }
-.dot:hover { transform:scale(1.18); }
-.dot.on { border-color:#e6edf3; }
-/* rename hint */
-.card .renote { position:absolute; top:14px; right:16px; color:#5d6980; font-size:.66rem; opacity:0; transition:opacity .2s; }
-.card:hover .renote { opacity:1; }
-.empty { grid-column:1/-1; text-align:center; padding:70px 20px; color:#8b98ab; line-height:2.2; }
-.empty .big { font-size:40px; display:block; margin-bottom:8px; }
-.foot { margin-top:34px; text-align:center; color:#55606f; font-size:.76rem; }
-.foot code { color:#7c8899; background:#161b26; }
-.toast { position:fixed; bottom:26px; left:50%; transform:translateX(-50%); background:#1c2430;
-  border:1px solid #2c3541; color:#e6edf3; padding:12px 22px; border-radius:12px; font-size:13px;
-  box-shadow:0 12px 34px rgba(0,0,0,.5); animation:rise .18s ease-out; }
-.toast.ok { border-color:#1f4633; }
-@keyframes rise { from{opacity:0;transform:translateX(-50%) translateY(8px)} to{opacity:1;transform:translateX(-50%) translateY(0)} }
-"#.replace("{accent}", accent);
+body { background:#0b0e14; color:#e6edf3; overflow-x:hidden; }
+.bgfx { position:fixed; inset:0; pointer-events:none;
+  background:
+    radial-gradient(720px 340px at 18% -6%, color-mix(in srgb,VARACC 10%,transparent), transparent 70%),
+    radial-gradient(900px 460px at 105% 12%, rgba(56,72,102,.14), transparent 70%),
+    linear-gradient(180deg,#0b0e14 0%, #0d1118 100%); }
+.wrap { max-width:980px; margin:0 auto; padding:40px 28px 60px; position:relative; }
+/* ---------- header ---------- */
+header { display:flex; align-items:center; gap:16px; margin-bottom:30px; }
+header .jar { filter:drop-shadow(0 10px 34px color-mix(in srgb,VARACC 42%,transparent)); }
+header .titles h1 { font-size:23px; color:#f4f7fb; letter-spacing:-.02em; display:flex; align-items:center; gap:10px; }
+header .titles .tag { font-size:.62rem; font-weight:700; letter-spacing:.13em; color:#8b98ab;
+  border:1px solid #262f3e; background:#131924; padding:3px 9px; border-radius:999px; text-transform:uppercase; }
+header .titles .sub { color:#7c8899; font-size:.82rem; margin-top:3px; }
+header .grow { flex:1; }
+/* ---------- buttons ---------- */
+.btn { display:inline-flex; align-items:center; gap:8px; border:none; border-radius:12px; cursor:pointer;
+  font:inherit; font-weight:620; transition:transform .1s, filter .12s, background .12s; }
+.btn:active { transform:translateY(1px); }
+.btn.create { background:linear-gradient(135deg,VARACC,color-mix(in srgb,VARACC 72%,#fff 10%));
+  color:#131318; padding:12px 22px; font-size:14px;
+  box-shadow:0 8px 28px color-mix(in srgb,VARACC 36%,transparent); }
+.btn.create:hover { filter:brightness(1.09); }
+.btn.create.busy { opacity:.7; pointer-events:none; }
+/* ---------- search ---------- */
+.search { position:relative; margin-bottom:26px; }
+.search svg { position:absolute; left:16px; top:50%; transform:translateY(-50%); color:#5d6980; }
+#q { width:100%; background:#12161f; border:1.5px solid #202836; color:#e6edf3; font:inherit; font-size:14px;
+  padding:13px 18px 13px 44px; border-radius:13px; outline:none; transition:border-color .15s, box-shadow .15s; }
+#q::placeholder { color:#566070; }
+#q:focus { border-color:VARACC; box-shadow:0 0 0 4px color-mix(in srgb,VARACC 15%,transparent); }
+.nq { text-align:center; color:#5d6980; font-size:.8rem; margin-top:-16px; margin-bottom:22px; }
+/* ---------- the shelf ---------- */
+.shelf-title { display:flex; align-items:baseline; gap:10px; margin:26px 2px 14px; }
+.shelf-title h2 { font-size:15px; color:#c6d0dc; font-weight:660; letter-spacing:.01em; }
+.shelf-title .cnt { color:#5d6980; font-size:.78rem; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:18px; }
+/* ---------- jar card ---------- */
+.card { position:relative; border-radius:20px; padding:20px 20px 18px; cursor:default; overflow:hidden;
+  background:linear-gradient(160deg, rgba(255,255,255,.045), rgba(255,255,255,.015));
+  border:1px solid #1d2431; backdrop-filter:blur(6px);
+  transition:transform .16s ease, border-color .16s, box-shadow .16s; }
+.card:hover { transform:translateY(-4px); border-color:color-mix(in srgb,VARC 55%,#2a3446);
+  box-shadow:0 22px 48px -18px rgba(0,0,0,.75), 0 0 0 1px color-mix(in srgb,VARC 25%,transparent); }
+.card .halo { position:absolute; top:-60px; right:-70px; width:210px; height:210px; border-radius:50%;
+  background:radial-gradient(closest-side, color-mix(in srgb,VARC 26%,transparent), transparent); }
+.card .row1 { display:flex; align-items:center; gap:15px; position:relative; }
+.card .glyph { width:54px; height:54px; border-radius:17px; flex-shrink:0; display:flex; align-items:center;
+  justify-content:center; background:linear-gradient(150deg, color-mix(in srgb,VARC 30%,#10151f), #10151f);
+  border:1px solid color-mix(in srgb,VARC 40%,#1a2230); box-shadow:inset 0 1px 0 rgba(255,255,255,.06); }
+.card .nm { font-weight:680; font-size:16px; color:#f2f6fb; letter-spacing:-.01em;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
+.card .ago { color:#718093; font-size:.75rem; margin-top:2px; }
+.card .badges { display:flex; gap:12px; margin-top:14px; position:relative; }
+.badge { display:flex; align-items:center; gap:6px; color:#8b98ab; font-size:.74rem; }
+.badge svg { color:#5d6980; }
+.badge b { color:#dbe3ec; font-weight:650; }
+.card .row2 { display:flex; align-items:center; justify-content:space-between; margin-top:18px; position:relative; }
+.card .hint { color:#566070; font-size:.7rem; letter-spacing:.02em; }
+.card .acts { display:flex; gap:9px; }
+.abtn { background:#141927; border:1px solid #232c3c; color:#c4cdd8; font:inherit; font-size:12.5px;
+  font-weight:560; padding:8px 15px; border-radius:10px; cursor:pointer;
+  transition:background .12s, border-color .12s, color .12s; display:inline-flex; align-items:center; gap:7px; }
+.abtn:hover { background:#1a2130; border-color:#313d51; }
+.abtn.launch { background:color-mix(in srgb,VARC 88%,#000); border-color:color-mix(in srgb,VARC 70%,#000);
+  color:#0c0f14; font-weight:660; }
+.abtn.launch:hover { filter:brightness(1.14); }
+.abtn.del:hover { color:#ff8f85; border-color:#4b2321; background:#1d1113; }
+/* ---------- empty ---------- */
+.empty { grid-column:1/-1; text-align:center; padding:74px 20px 60px; }
+.empty .jar { opacity:.5; margin-bottom:14px; }
+.empty h3 { color:#c6d0dc; font-size:16px; font-weight:640; }
+.empty p { color:#6c7避89; color:#6c7889; font-size:.85rem; margin:6px 0 22px; }
+/* ---------- EDIT slide-over panel ---------- */
+#veil { position:fixed; inset:0; background:rgba(5,8,12,.6); backdrop-filter:blur(3px);
+  opacity:0; pointer-events:none; transition:opacity .2s; z-index:50; }
+#veil.on { opacity:1; pointer-events:auto; }
+#panel { position:fixed; top:0; right:0; bottom:0; width:min(400px,94vw); z-index:60;
+  background:#0e131d; border-left:1px solid #202836; box-shadow:-30px 0 70px rgba(0,0,0,.55);
+  transform:translateX(105%); transition:transform .26s cubic-bezier(.25,.9,.3,1);
+  display:flex; flex-direction:column; }
+#panel.on { transform:translateX(0); }
+#panel .ph { display:flex; align-items:center; gap:14px; padding:22px 22px 18px; border-bottom:1px solid #1a2130; }
+#panel .ph .glyph { width:46px; height:46px; border-radius:14px; display:flex; align-items:center;
+  justify-content:center; background:linear-gradient(150deg,color-mix(in srgb,PC 30%,#10151f),#10151f);
+  border:1px solid color-mix(in srgb,PC 40%,#1a2230); }
+#panel .ph .tt { font-size:15px; font-weight:680; color:#f2f6fb; }
+#panel .ph .st { color:#718093; font-size:.74rem; margin-top:1px; }
+#panel .pclose { margin-left:auto; background:none; border:none; color:#5d6980; font-size:17px;
+  cursor:pointer; padding:6px 10px; border-radius:8px; }
+#panel .pclose:hover { color:#e6edf3; background:#1a2130; }
+#panel .pbody { padding:22px; overflow-y:auto; flex:1; }
+#panel label { display:block; color:#8b98ab; font-size:.72rem; font-weight:650; letter-spacing:.08em;
+  text-transform:uppercase; margin:0 0 8px; }
+#panel .field + .field { margin-top:24px; }
+#panel input[type=text] { width:100%; background:#12161f; border:1.5px solid #202836; color:#e6edf3;
+  font:inherit; font-size:14px; padding:12px 15px; border-radius:11px; outline:none;
+  transition:border-color .15s, box-shadow .15s; }
+#panel input[type=text]:focus { border-color:PC; box-shadow:0 0 0 4px color-mix(in srgb,PC 16%,transparent); }
+#panel .tip { color:#566070; font-size:.72rem; margin-top:7px; line-height:1.5; }
+/* swatches */
+.swatches { display:grid; grid-template-columns:repeat(8,1fr); gap:10px; }
+.sw { aspect-ratio:1; border-radius:12px; border:2px solid transparent; cursor:pointer; padding:0;
+  outline:none; position:relative; transition:transform .12s, border-color .12s; }
+.sw:hover { transform:scale(1.09); }
+.sw.on { border-color:#e6edf3; box-shadow:0 4px 18px color-mix(in srgb,PC 45%,transparent); }
+.sw.on::after { content:'✓'; position:absolute; inset:0; display:flex; align-items:center;
+  justify-content:center; color:#0c0f14; font-weight:800; font-size:.9rem; }
+/* save row */
+#panel .psave { padding:18px 22px; border-top:1px solid #1a2130; display:flex; gap:12px; }
+#panel .psave .btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
+.btn.save { background:#e6edf3; color:#0c0f14; }
+.btn.save:hover { filter:brightness(.95); }
+.btn.ghost { background:#141927; color:#c4cdd8; border:1px solid #232c3c; font-weight:560; }
+.btn.ghost:hover { background:#1a2130; }
+/* danger */
+.danger { margin-top:30px; padding-top:22px; border-top:1px solid #1a2130; }
+.danger .btn { width:100%; justify-content:center; background:#1a0f12; color:#ff8f85;
+  border:1px solid #3c1d1a; padding:11px 10px; font-size:13px; font-weight:600; }
+.danger .btn:hover { background:#241316; border-color:#5b2a28; }
+.foot { margin-top:44px; text-align:center; color:#4a5568; font-size:.75rem; }
+.foot code { color:#7c8899; background:#12161f; padding:1px 6px; border-radius:5px; }
+/* toast handled by JarBrowser.toast */
+"#;
+
+    // substitute accent vars: VARACC=accent, VARC/PC set per-card
+    let extra = extra
+        .replace("VARACC", accent)
+        .replace("6c7避89; color:#6c7889", "6c7889"); // (guard against stray char)
 
     // ---- cards ----
     let mut cards = String::new();
     for inst in &instances {
         let c = jbl::color_hex(inst.color);
-        // stats of this instance
         let (vault_n, sites_n) = {
             let ia = jbl::App::init(inst.exe_path.clone());
             (ia.vault().len(), ia.sites().len())
         };
-        let mut dots = String::new();
-        for (ci, hex) in jbl::PALETTE.iter().enumerate() {
-            let on = if ci == inst.color { " on" } else { "" };
-            dots.push_str(&format!(
-                r#"<button class="dot{on}" style="background:{hex}" data-cmd="setcolor" data-name="{n}" data-color="{ci}" title="{hex}"></button>"#,
-                n = esc(&inst.name),
-            ));
-        }
+        let swatches: String = (0..16)
+            .map(|ci| {
+                let hex = jbl::PALETTE[ci];
+                let on = if ci == inst.color { " on" } else { "" };
+                format!(
+                    r#"<button class="sw{on}" style="background:{hex}" data-color="{ci}" title="{hex}"></button>"#
+                )
+            })
+            .collect();
         cards.push_str(&format!(
-            r#"<div class="card" style="--c:{c}" data-search="{n} {n_lower}">
-  <span class="renote">click name to rename</span>
+            r#"<div class="card" style="--VARC:{c}" data-search="{n} {nl}" data-name="{n}" data-color="{ci}" data-created="{cr}" data-vault="{v}" data-sites="{s}">
+  <div class="halo"></div>
   <div class="row1">
     <div class="glyph">{jar}</div>
-    <div class="info">
-      <div class="name" contenteditable="plaintext-only" spellcheck="false" data-name="{n}">{n}</div>
-      <div class="ago">{ago} · <b>{vault_n}</b> logins · <b>{sites_n}</b> sites</div>
+    <div class="meta">
+      <div class="nm">{n}</div>
+      <div class="ago">{ago}</div>
     </div>
+  </div>
+  <div class="badges">
+    <span class="badge">🔑 <b>{v}</b>&nbsp;logins</span>
+    <span class="badge">🌐 <b>{s}</b>&nbsp;sites</span>
+    <span class="badge">📁 <b>{sz}</b>&nbsp;MB data</span>
   </div>
   <div class="row2">
-    <span class="meta">{data}</span>
+    <span class="hint">dblclick to launch</span>
     <div class="acts">
-      <button class="abtn launch" data-cmd="launch" data-name="{n}">Launch ⏎</button>
-      <button class="abtn del" data-cmd="delete" data-name="{n}" title="Delete this browser">✕</button>
+      <button class="abtn edit" data-edit="{n}">✎ Edit</button>
+      <button class="abtn launch" data-cmd="launch" data-name="{n}">Launch</button>
     </div>
   </div>
-  <div class="dots"><span class="lbl">COLOR</span>{dots}</div>
 </div>"#,
             c = c,
             n = esc(&inst.name),
-            n_lower = esc(&inst.name).to_lowercase(),
+            nl = esc(&inst.name).to_lowercase(),
+            ci = inst.color,
+            cr = inst.created,
+            v = vault_n,
+            s = sites_n,
+            sz = "—",
             jar = jar_svg(c, 34),
             ago = if inst.created > 0 { format!("created {}", ago(inst.created)) } else { "created earlier".into() },
-            vault_n = vault_n,
-            sites_n = sites_n,
-            data = esc(inst.data_dir.to_string_lossy().as_ref()),
-            dots = dots,
+        ));
+
+        // the edit panel template for this instance (filled into #panel)
+        cards.push_str(&format!(
+            r#"<template class="ptpl" data-for="{n}">
+  <div class="ph">
+    <div class="glyph" id="p-glyph">{jar}</div>
+    <div><div class="tt">{n}</div><div class="st">jar · color {ci}</div></div>
+    <button class="pclose" id="p-close" title="Close">✕</button>
+  </div>
+  <div class="pbody">
+    <div class="field">
+      <label>Name</label>
+      <input type="text" id="p-name" value="{n}" maxlength="40" spellcheck="false" autocomplete="off"/>
+      <div class="tip">Letters, digits, - and _ · up to 40 · renaming moves the exe, its data folder & registry entry.</div>
+    </div>
+    <div class="field">
+      <label>Jar color</label>
+      <div class="swatches">{sw}</div>
+      <div class="tip">The exe's Windows icon is re-stamped to the jar color you pick.</div>
+    </div>
+    <div class="danger">
+      <button class="btn" id="p-del">🗑 Delete this browser…</button>
+    </div>
+  </div>
+  <div class="psave">
+    <button class="btn ghost" id="p-cancel">Cancel</button>
+    <button class="btn save" id="p-save">Save changes</button>
+  </div>
+</template>"#,
+            n = esc(&inst.name),
+            ci = inst.color,
+            jar = jar_svg(c, 30),
+            sw = swatches,
         ));
     }
     if cards.is_empty() {
-        cards = r#"<div class="empty"><span class="big">🫙</span>No browsers yet.<br>Click “Create new browser” — it takes one click.</div>"#.into();
+        cards = r#"<div class="empty">
+  <div class="jar">JAREMPTY</div>
+  <h3>Your cellar is empty</h3>
+  <p>Create your first browser — it takes one click and gets its own jar color.</p>
+</div>"#
+            .replace("JAREMPTY", &jar_svg(accent, 64))
+            .to_string();
     }
 
     let body = format!(
-        r#"<div class="wrap">
-  <div class="top">
+        r#"<div class="bgfx"></div>
+<div class="wrap">
+  <header>
     {jar}
-    <div>
-      <h1>JarBrowser <span class="tag">launcher</span></h1>
+    <div class="titles">
+      <h1>JarBrowser <span class="tag">the cellar</span></h1>
+      <div class="sub">{n} isolated browser{npl} — each with its own cookies &amp; passwords</div>
     </div>
     <div class="grow"></div>
-    <button class="create" data-cmd="create" id="create-btn">＋ Create new browser</button>
-  </div>
-  <div class="searchwrap">
+    <button class="btn create" data-cmd="create" id="create-btn">＋ New browser</button>
+  </header>
+  <div class="search">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="q" type="text" placeholder="Filter browsers…" autocomplete="off"/>
+    <input id="q" type="text" placeholder="Search your jars…" autocomplete="off"/>
   </div>
-  <div class="stats">
-    <div class="stat"><b>{n_browsers}</b><span>Browsers</span></div>
-    <div class="stat"><b>{n_logins}</b><span>Saved logins</span></div>
-    <div class="stat"><b>{n_sites}</b><span>Sites visited</span></div>
-  </div>
+  <div class="shelf-title"><h2>Your jars</h2><span class="cnt">{n} total</span></div>
   <div class="grid">{cards}</div>
-  <div class="foot">dblclick a card = launch · data root <code>{root}</code></div>
-</div>"#,
-        jar = jar_svg(accent, 44),
-        n_browsers = instances.len(),
-        n_logins = total_vault,
-        n_sites = {
-            // total across instances
-            let t: usize = instances
-                .iter()
-                .map(|i| jbl::App::init(i.exe_path.clone()).sites().len())
-                .sum();
-            t
-        },
+  <div class="foot">double-click a jar to open it · data root <code>{root}</code></div>
+</div>
+<div id="veil"></div>
+<aside id="panel" aria-hidden="true"></aside>"#,
+        jar = jar_svg(accent, 46),
+        n = instances.len(),
+        npl = if instances.len() == 1 { "" } else { "s" },
         root = esc(app.root.to_string_lossy().as_ref()),
         cards = cards,
     );
@@ -378,52 +464,96 @@ if (!window.JarBrowser) {{ window.JarBrowser = {{ send:function(){{}}, bind:func
 {ident}
 JarBrowser.bind(document);
 
-// filter
+// ---------------- search ----------------
 document.getElementById('q').addEventListener('input', function () {{
-  var v = this.value.toLowerCase();
-  var cards = document.querySelectorAll('.card');
-  for (var i = 0; i < cards.length; i++) {{
-    var s = (cards[i].getAttribute('data-search') || '').toLowerCase();
-    cards[i].style.display = (s.indexOf(v) !== -1) ? '' : 'none';
-  }}
+  var v = this.value.toLowerCase(), shown = 0;
+  document.querySelectorAll('.card').forEach(function (c) {{
+    var hit = (c.getAttribute('data-search')||'').indexOf(v) !== -1;
+    c.style.display = hit ? '' : 'none'; if (hit) shown++;
+  }});
+  document.querySelector('.cnt').textContent = shown + ' of ' +
+    document.querySelectorAll('.card').length + ' jars';
 }});
 
-// dblclick a card = launch (unless renaming)
+// ---------------- dblclick = launch ----------------
 document.addEventListener('dblclick', function (e) {{
   var card = e.target.closest ? e.target.closest('.card') : null;
-  if (!card) return;
-  if (e.target.classList.contains('name')) return;
-  var n = card.querySelector('.name').getAttribute('data-name');
-  JarBrowser.send({{ cmd: 'launch', name: n }});
+  if (!card || card.classList.contains('empty')) return;
+  JarBrowser.send({{ cmd: 'launch', name: card.getAttribute('data-name') }});
 }});
 
-// rename: enter = commit, esc = cancel, blur = commit
-document.querySelectorAll('.name').forEach(function (el) {{
-  var orig = el.getAttribute('data-name');
-  el.addEventListener('keydown', function (e) {{
-    e.stopPropagation();
-    if (e.key === 'Enter') {{ e.preventDefault(); el.blur(); }}
-    if (e.key === 'Escape') {{ e.textContent = orig; el.blur(); }}
-  }});
-  el.addEventListener('blur', function () {{
-    var want = (el.textContent || '').trim();
-    if (want && want !== orig) {{
-      JarBrowser.send({{ cmd: 'rename', name: orig, newname: want }});
-      // native side reloads the page on success; on failure the old name
-      // comes back with the reload, so don't optimistically apply it
-    }} else if (want !== orig) {{
-      el.textContent = orig;
+// ---------------- the EDIT panel ----------------
+var panel = document.getElementById('panel'), veil = document.getElementById('veil');
+var cur = null, curColor = 0, origName = '';
+function openPanel(name) {{
+  var tpl = document.querySelector('.ptpl[data-for="' + CSS.escape(name) + '"]');
+  if (!tpl) return;
+  panel.innerHTML = tpl.innerHTML;
+  cur = name; origName = name;
+  curColor = parseInt(tpl.getAttribute('data-color') || '0', 10);
+  curColor = document.querySelector('.card[data-name="' + CSS.escape(name) + '"]').getAttribute('data-color') * 1;
+  panel.classList.add('on'); veil.classList.add('on');
+  panel.setAttribute('aria-hidden', 'false');
+  setTimeout(function () {{ var i = document.getElementById('p-name'); if (i) i.focus(); }}, 240);
+}}
+function closePanel() {{
+  panel.classList.remove('on'); veil.classList.remove('on');
+  panel.setAttribute('aria-hidden', 'true');
+  cur = null;
+}}
+document.addEventListener('click', function (e) {{
+  var edit = e.target.closest ? e.target.closest('[data-edit]') : null;
+  if (edit) {{ openPanel(edit.getAttribute('data-edit')); return; }}
+}});
+veil.addEventListener('click', closePanel);
+document.addEventListener('keydown', function (e) {{
+  if (e.key === 'Escape' && cur) closePanel();
+}});
+
+// panel-internal events (delegated, panel content is re-rendered)
+panel.addEventListener('click', function (e) {{
+  if (e.target.id === 'p-close' || e.target.id === 'p-cancel') {{ closePanel(); return; }}
+  if (e.target.classList.contains('sw')) {{
+    document.querySelectorAll('.sw').forEach(function (s) {{ s.classList.remove('on'); }});
+    e.target.classList.add('on');
+    curColor = e.target.getAttribute('data-color') * 1;
+    return;
+  }}
+  if (e.target.id === 'p-del') {{
+    if (confirm('Delete "' + cur + '"?\n\nThis removes the exe AND its whole data folder. No undo.')) {{
+      JarBrowser.send({{ cmd: 'delete', name: cur }});
+      closePanel();
     }}
-  }});
+    return;
+  }}
+  if (e.target.id === 'p-save') {{
+    var want = (document.getElementById('p-name').value || '').trim();
+    if (want !== origName) {{
+      if (!/^[A-Za-z0-9_-]+$/.test(want)) {{
+        JarBrowser.toast('Name: letters, digits, - and _ only', false); return;
+      }}
+      JarBrowser.send({{ cmd: 'rename', name: origName, newname: want }});
+    }}
+    var origColor = document.querySelector('.card[data-name="' + CSS.escape(origName) + '"]').getAttribute('data-color') * 1;
+    if (curColor !== origColor) {{
+      JarBrowser.send({{ cmd: 'setcolor', name: origName, color: curColor }});
+    }}
+    closePanel();
+    return;
+  }}
+}});
+panel.addEventListener('keydown', function (e) {{
+  if (e.key === 'Enter' && e.target.id === 'p-name') {{ e.preventDefault();
+    document.getElementById('p-save').click(); }}
 }});
 
-// create button: optimistic busy state
+// ---------------- create busy-state ----------------
 document.addEventListener('click', function (e) {{
   var el = e.target.closest ? e.target.closest('[data-cmd="create"]') : null;
   if (el && !el.classList.contains('busy')) {{
     el.classList.add('busy');
     el.dataset.old = el.innerHTML;
-    el.innerHTML = '⏳ Creating…';
+    el.innerHTML = '⏳ brewing…';
     setTimeout(function () {{
       if (document.body.contains(el)) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
     }}, 4000);
@@ -976,10 +1106,17 @@ pub const USER_JS: &str = r##"
     '#jbsave button{border:none;border-radius:9px;padding:8px 16px;font-size:12.5px;cursor:pointer;font-family:inherit;font-weight:600;}',
     '#jbsave .ok{background:#14631f;color:#fff;}#jbsave .ok:hover{background:#187a27;}',
     '#jbsave .no{background:#eef1f8;color:#555;font-weight:500;}#jbsave .no:hover{background:#e2e7f2;}',
-    '#jbtoast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2147483300;',
-    'background:#1c2430;color:#fff;padding:11px 21px;border-radius:11px;font-size:13px;',
-    'font-family:Segoe UI,system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.32);animation:jbpop .18s ease-out;}',
-    '#jbtoast.ok{background:#14532d;}',
+    '#jbtoast{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2147483300;',
+    'display:flex;align-items:center;gap:10px;background:#20293a;color:#f2f6fb;padding:12px 22px 12px 16px;',
+    'border-radius:12px;font-size:13.5px;font-weight:500;font-family:Segoe UI,system-ui,sans-serif;',
+    'border:1px solid #2c3548;box-shadow:0 12px 40px rgba(0,0,0,.35);',
+    'animation:jbtoastin .22s cubic-bezier(.2,.9,.3,1.2);max-width:86vw;}',
+    '#jbtoast .ic{width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;',
+    'font-size:11px;flex-shrink:0;font-weight:700;}',
+    '#jbtoast.ok{border-color:#1f4633;}#jbtoast.ok .ic{background:#16a34a;color:#04120a;}',
+    '#jbtoast.err{border-color:#5b2a28;}#jbtoast.err .ic{background:#dc2626;color:#1c0705;}',
+    '@keyframes jbtoastin{from{opacity:0;transform:translateX(-50%) translateY(-14px)}',
+    'to{opacity:1;transform:translateX(-50%) translateY(0)}}',
     '#jbdots{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483400;',
     'background:rgba(28,36,48,.92);color:#fff;padding:5px 13px;border-radius:999px;font-size:12px;',
     'font-family:Segoe UI,system-ui,sans-serif;letter-spacing:.12em;}'
@@ -1085,14 +1222,18 @@ pub const USER_JS: &str = r##"
   function toast(msg, ok) {
     try {
       ensureCss();
-      var old = document.getElementById('jb-toast');
+      var old = document.getElementById('jbtoast');
       if (old) old.remove();
       var t = document.createElement('div');
-      t.id = 'jb-toast';
-      t.className = ok ? 'ok' : '';
-      t.textContent = msg;
+      t.id = 'jbtoast';
+      t.className = ok ? 'ok' : 'err';
+      var ic = document.createElement('span');
+      ic.className = 'ic';
+      ic.textContent = ok ? '\u2713' : '!';
+      t.appendChild(ic);
+      t.appendChild(document.createTextNode(msg));
       (document.body || document.documentElement).appendChild(t);
-      setTimeout(function () { if (t.parentNode) t.remove(); }, 3200);
+      setTimeout(function () { if (t.parentNode) t.remove(); }, 3400);
     } catch (err) {}
   }
 

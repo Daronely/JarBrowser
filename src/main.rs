@@ -574,8 +574,10 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
         // ---- launcher actions ----
         "create" => match jbl::create_instance(app, None, None) {
             Ok(inst) => {
+                // stamp the new exe with its jar-color icon
+                let _ = icon_swapper(&inst.exe_path, inst.color);
                 reload_launcher(app, w);
-                toast(&w.chrome, &format!("{} created — launch it from the list", inst.name), true);
+                toast(&w.chrome, &format!("Jar \u{201c}{}\u{201d} is ready — double-click it to launch", inst.name), true);
             }
             Err(e) => toast(&w.chrome, &e, false),
         },
@@ -588,7 +590,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             match jbl::delete_instance(app, name) {
                 Ok(()) => {
                     reload_launcher(app, w);
-                    toast(&w.chrome, &format!("Deleted {} and its data", name), true);
+                    toast(&w.chrome, &format!("\u{1F5D1} \u{201c}{}\u{201d} deleted, data folder too", name), true);
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -610,9 +612,13 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             match jbl::rename_instance(app, old, new, &icon_swapper) {
                 Ok(renamed) => {
                     reload_launcher(app, w);
-                    toast(&w.chrome, &format!("Renamed to {}", renamed), true);
+                    toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d} \u{1F389}", renamed), true);
                 }
-                Err(e) => toast(&w.chrome, &e, false),
+                Err(e) => {
+                    // reload regardless: a rejected name must visibly revert
+                    reload_launcher(app, w);
+                    toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
+                }
             }
         }
         "setcolor" => {
@@ -621,7 +627,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             match jbl::set_instance_color(app, name, color, &icon_swapper) {
                 Ok(()) => {
                     reload_launcher(app, w);
-                    toast(&w.chrome, &format!("{} now has a new color", name), true);
+                    toast(&w.chrome, &format!("\u{1F3A8} New look for \u{201c}{}\u{201d}", name), true);
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }

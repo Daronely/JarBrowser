@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🫙 JarBrowser 3.1
+# 🫙 JarBrowser 3.2
 
 **One exe = one browser.** A tiny, self-contained Windows app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 
@@ -21,11 +21,12 @@ A dark, app-style manager for your browsers — and it's *only* a launcher:
 ![launcher](docs/launcher.png)
 
 - **Create new browser** — copies the exe with a random name + distinct jar color (the exe's actual icon changes too)
-- **Double-click a card** (or hit **Launch ⏎**) to open that browser
-- **Rename** — click a browser's name, type, hit Enter (renames the exe, its data folder & registry entry)
-- **Recolor** — pick from the 16 jar colors on each card; the exe's icon is re-stamped to match
-- **Delete** — two-step confirm; removes the exe and its whole data folder
-- Live filter box, per-card stats (saved logins, sites visited), no browser chrome in the launcher — ever
+- **Double-click a card** (or hit **Launch**) to open that browser
+- **✎ Edit** opens a slide-over panel per jar:
+  - rename (moves the exe, its data folder & registry entry)
+  - 16-color jar picker — the exe's Windows icon is re-stamped to the color you pick
+  - delete, with confirm
+- Live filter box, per-card stats (logins / sites), no browser chrome in the launcher — ever
 
 ## The browsers
 
@@ -40,6 +41,10 @@ Normal tabbed windows — nothing browser-related is crippled:
 | New tab | Passwords | Settings |
 | --- | --- | --- |
 | ![newtab](docs/newtab.png) | ![vault](docs/vault.png) | ![settings](docs/settings.png) |
+
+The edit panel (rename + recolor + delete) slides in from the right:
+
+![edit panel](docs/editpanel.png)
 
 ## Install
 
