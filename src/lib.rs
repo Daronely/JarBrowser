@@ -1,0 +1,677 @@
+//! JarBrowser 3.0 — pure core logic (no GUI deps).
+//!
+//! One exe, two modes:
+//! - **Launcher** (exe named `JarBrowser`): manage browsers — list / create /
+//!   delete / launch. This is the ONLY window it opens.
+//! - **Browser** (any other exe name): a tabbed browser whose cookies,
+//!   sessions, saved passwords and settings live in
+//!   `C:\JarBrowser\profiles\<name>` — fully isolated from every sibling.
+//!
+//! The exe copies itself to create a new browser; the copy gets a random
+//! name and a distinct jar color. It never expires and works from any
+//! folder, because data is always read from the fixed root on C:.
+
+pub mod names;
+pub mod ui;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Marker appended to every JarBrowser family exe so the launcher can find
+/// them even in a folder full of other exes.
+pub const MARKER: &[u8] = b"JARBROWSER-INSTANCE-MARKER-v1";
+
+/// Root data directory on C: (fallback %LOCALAPPDATA% if C: is unwritable).
+pub const ROOT_DIR: &str = "C:\\JarBrowser";
+
+/// 16 jar colors (hex, RRGGBB). Index 0 = default launcher amber.
+pub const PALETTE: [&str; 16] = [
+    "#FFB020", "#4F8EF7", "#FF5A5F", "#28C76F", "#9B59D0", "#17A2B8", "#E84393", "#F39C12",
+    "#5C6BC0", "#8D6E63", "#546E7A", "#9CCC65", "#26C6DA", "#D81B60", "#3B5998", "#757575",
+];
+
+pub fn color_hex(i: usize) -> &'static str {
+    PALETTE[i % PALETTE.len()]
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- config
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+pub struct Config {
+    pub engine: String,
+    #[serde(default)]
+    pub color: usize,
+    #[serde(default)]
+    pub created: u64,
+}
+
+pub const ENGINES: [(&str, &str, &str); 5] = [
+    ("google", "Google", "https://www.google.com/search?q="),
+    ("bing", "Bing", "https://www.bing.com/search?q="),
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("youtube", "YouTube", "https://www.youtube.com/results?search_query="),
+    ("wikipedia", "Wikipedia", "https://en.wikipedia.org/w/index.php?search="),
+];
+
+// ---------------------------------------------------------------- vault
+
+/// One saved login. `enc` = base64(DPAPI(password)) on Windows.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct VaultEntry {
+    pub host: String,
+    pub url: String,
+    pub user: String,
+    pub enc: String,
+    pub title: String,
+    pub created: u64,
+    #[serde(default)]
+    pub used: u64,
+}
+
+// ---------------------------------------------------------------- site stats
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct SiteEntry {
+    pub host: String,
+    pub visits: u64,
+    #[serde(default)]
+    pub first: u64,
+    #[serde(default)]
+    pub last: u64,
+}
+
+// ---------------------------------------------------------------- instance
+
+/// A browser instance shown in the launcher.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct InstanceInfo {
+    pub name: String,
+    pub color: usize,
+    pub exe_path: PathBuf,
+    pub data_dir: PathBuf,
+    #[serde(default)]
+    pub created: u64,
+}
+
+// ---------------------------------------------------------------- app (I/O)
+
+/// All disk I/O for one exe's identity. Constructed from the exe path.
+pub struct App {
+    pub exe_path: PathBuf,
+    pub exe_dir: PathBuf,
+    pub name: String,
+    pub root: PathBuf,
+    pub profile: PathBuf,
+    pub wv2: PathBuf,
+    pub color: usize,
+    pub is_launcher: bool,
+    pub root_is_fallback: bool,
+}
+
+impl App {
+    /// Resolve identity + ensure directories. `exe` is injectable for tests.
+    pub fn init(exe: PathBuf) -> App {
+        let exe_dir = exe
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let raw_stem = exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("JarBrowser")
+            .to_string();
+        let name = sanitize(&raw_stem);
+
+        // Prefer C:\JarBrowser; fall back to %LOCALAPPDATA% when unwritable.
+        let c_root = PathBuf::from(ROOT_DIR);
+        let (root, root_is_fallback) = match ensure_writable_dir(&c_root) {
+            true => (c_root, false),
+            false => (fallback_root(), true),
+        };
+        let _ = fs::create_dir_all(root.join("profiles"));
+        let _ = fs::create_dir_all(root.join("bin"));
+        let _ = fs::create_dir_all(root.join("logs"));
+
+        let profile = root.join("profiles").join(&name);
+        let _ = fs::create_dir_all(&profile);
+        let wv2 = profile.join("wv2");
+        let _ = fs::create_dir_all(&wv2);
+
+        let color = load_config(&exe_dir, &name)
+            .map(|c| c.color % 16)
+            .unwrap_or_else(|| random_color());
+
+        // seed config on first run so colors stay stable
+        if !config_path(&root, &name).exists() {
+            let _ = save_config(
+                &root,
+                &name,
+                &Config { color, created: now(), engine: "google".into() },
+                false,
+            );
+        }
+
+        App {
+            exe_path: exe,
+            exe_dir,
+            is_launcher: name.eq_ignore_ascii_case("JarBrowser"),
+            name,
+            root,
+            profile,
+            wv2,
+            color,
+            root_is_fallback: root_is_fallback,
+        }
+    }
+
+    // ---- config ----
+
+    pub fn config(&self) -> Config {
+        load_config(&self.root, &self.name).unwrap_or_default()
+    }
+
+    pub fn set_engine(&self, engine: &str) {
+        let mut c = self.config();
+        c.engine = engine.to_string();
+        let _ = save_config(&self.root, &self.name, &c, true);
+    }
+
+    pub fn engine(&self) -> String {
+        self.config().engine
+    }
+
+    // ---- registry (colors per instance, shared at the root) ----
+
+    pub fn registry(&self) -> serde_json::Map<String, serde_json::Value> {
+        let p = self.root.join("instances.json");
+        fs::read_to_string(&p)
+            .ok()
+            .and_then(|s: String| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v: serde_json::Value| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    /// color for `name`, assigning + persisting a fresh random one if missing
+    pub fn color_for(&self, name: &str) -> usize {
+        let mut reg = self.registry();
+        if let Some(c) = reg
+            .get(name)
+            .and_then(|v| v.get("color"))
+            .and_then(|c| c.as_u64())
+        {
+            return (c % 16) as usize;
+        }
+        let c = random_color();
+        reg.insert(name.into(), serde_json::json!({ "color": c, "created": now() }));
+        let _ = write_json_atomic(&self.root.join("instances.json"), &reg);
+        c
+    }
+
+    pub fn remove_registry(&self, name: &str) {
+        let mut reg = self.registry();
+        reg.remove(name);
+        let _ = write_json_atomic(&self.root.join("instances.json"), &reg);
+    }
+
+    // ---- vault ----
+
+    pub fn vault(&self) -> Vec<VaultEntry> {
+        read_json(&self.profile.join("passwords.json")).unwrap_or_default()
+    }
+
+    pub fn vault_save_all(&self, v: &Vec<VaultEntry>) {
+        let _ = write_json_atomic(&self.profile.join("passwords.json"), v);
+    }
+
+    /// add or update (same host+user) — returns the entry count
+    pub fn vault_upsert(&self, e: VaultEntry) -> usize {
+        let mut v = self.vault();
+        v.retain(|x| !(x.host == e.host && x.user == e.user));
+        v.push(e);
+        let n = v.len();
+        self.vault_save_all(&v);
+        n
+    }
+
+    pub fn vault_remove(&self, idx: usize) -> bool {
+        let mut v = self.vault();
+        if idx < v.len() {
+            v.remove(idx);
+            self.vault_save_all(&v);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn vault_match_host(&self, host: &str) -> Option<VaultEntry> {
+        self.vault().into_iter().find(|e| e.host == host)
+    }
+
+    // ---- never-save list ----
+
+    pub fn never_save(&self) -> Vec<String> {
+        read_json(&self.profile.join("neversave.json")).unwrap_or_default()
+    }
+
+    pub fn never_save_add(&self, host: &str) {
+        if host.is_empty() {
+            return;
+        }
+        let mut v = self.never_save();
+        if !v.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            v.push(host.to_string());
+            let _ = write_json_atomic(&self.profile.join("neversave.json"), &v);
+        }
+    }
+
+    pub fn never_save_clear(&self) {
+        let _ = write_json_atomic(&self.profile.join("neversave.json"), &Vec::<String>::new());
+    }
+
+    pub fn is_never_save(&self, host: &str) -> bool {
+        self.never_save().iter().any(|h| h.eq_ignore_ascii_case(host))
+    }
+
+    // ---- site stats ----
+
+    pub fn sites(&self) -> Vec<SiteEntry> {
+        read_json(&self.profile.join("sites.json")).unwrap_or_default()
+    }
+
+    pub fn site_touch(&self, url: &str) {
+        let host = host_of(url);
+        if host.is_empty() || host == "about" {
+            return;
+        }
+        let mut v = self.sites();
+        match v.iter_mut().find(|s| s.host == host) {
+            Some(s) => {
+                s.visits += 1;
+                s.last = now();
+            }
+            None => v.push(SiteEntry { host, visits: 1, first: now(), last: now() }),
+        }
+        v.sort_by(|a, b| b.last.cmp(&a.last));
+        v.truncate(500);
+        let _ = write_json_atomic(&self.profile.join("sites.json"), &v);
+    }
+
+    pub fn site_remove(&self, host: &str) {
+        let mut v = self.sites();
+        v.retain(|s| !s.host.eq_ignore_ascii_case(host));
+        let _ = write_json_atomic(&self.profile.join("sites.json"), &v);
+    }
+
+    // ---- logs ----
+
+    pub fn log(&self, msg: &str) {
+        use std::io::Write;
+        let dir = self.root.join("logs");
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let f = dir.join(format!("{}.log", self.name));
+        if let Ok(m) = fs::metadata(&f) {
+            if m.len() > 64 * 1024 {
+                let _ = fs::remove_file(&f);
+            }
+        }
+        if let Ok(mut fh) = fs::OpenOptions::new().create(true).append(true).open(&f) {
+            let _ = writeln!(fh, "[{}] {}", now(), msg);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- instances (exe scanning / creation)
+
+/// Every family exe in `app.exe_dir`, self included, sorted by name.
+pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
+    let mut out: Vec<InstanceInfo> = Vec::new();
+    // self first (even if its own marker check fails, e.g. first run)
+    out.push(InstanceInfo {
+        name: app.name.clone(),
+        color: app.color,
+        exe_path: app.exe_path.clone(),
+        data_dir: app.profile.clone(),
+        created: 0,
+    });
+    if let Ok(rd) = fs::read_dir(&app.exe_dir) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("exe") {
+                continue;
+            }
+            if !has_marker(&path) {
+                continue;
+            }
+            let stem = match path.file_stem().and_then(|s| s.to_str()) {
+                Some(s) if !s.is_empty() => s.to_string(),
+                _ => continue,
+            };
+            if stem.eq_ignore_ascii_case(&app.name) {
+                continue; // self already listed
+            }
+            let reg = app.registry();
+            let created = reg
+                .get(&stem)
+                .and_then(|v| v.get("created"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0);
+            out.push(InstanceInfo {
+                color: app.color_for(&stem),
+                name: stem.clone(),
+                data_dir: app.root.join("profiles").join(&stem),
+                exe_path: path,
+                created,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// Create a new browser exe next to the launcher. Returns its InstanceInfo.
+/// Fails with a human-readable message on any IO error.
+pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> Result<InstanceInfo, String> {
+    let existing = list_instances(app);
+    let taken: Vec<String> = existing.iter().map(|i| i.name.clone()).collect();
+    let name = match name {
+        Some(n) if !n.trim().is_empty() => sanitize(n),
+        _ => names::random_name(&|c| taken.iter().any(|t| t.eq_ignore_ascii_case(c))),
+    };
+
+    let color = match color {
+        Some(c) => c % 16,
+        None => {
+            // distinct from the launcher's color when possible
+            let mut c = random_color();
+            if c == app.color {
+                c = (c + 1) % 16;
+            }
+            c
+        }
+    };
+
+    let target = app.exe_dir.join(format!("{}.exe", name));
+    if target.exists() {
+        return Err(format!("An exe named \"{}\" already exists here.", name));
+    }
+    if let Err(e) = copy_self(app, &target) {
+        return Err(format!("Could not write {}.exe: {}", name, e));
+    }
+
+    // data dir + registry
+    let data_dir = app.root.join("profiles").join(&name);
+    if let Err(e) = fs::create_dir_all(data_dir.join("wv2")) {
+        let _ = fs::remove_file(&target);
+        return Err(format!("Could not create data folder: {}", e));
+    }
+    let mut reg = app.registry();
+    reg.insert(
+        name.clone(),
+        serde_json::json!({ "color": color, "created": now() }),
+    );
+    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+    let _ = save_config(
+        &app.root,
+        &name,
+        &Config { color, created: now(), engine: "google".into() },
+        false,
+    );
+
+    app.log(&format!("created instance {} (color {})", name, color));
+
+    Ok(InstanceInfo { name, color, exe_path: target, data_dir, created: now() })
+}
+
+/// Delete an instance: exe + its data folder. The launcher itself cannot be
+/// deleted from its own UI.
+pub fn delete_instance(app: &App, name: &str) -> Result<(), String> {
+    if name.eq_ignore_ascii_case(&app.name) {
+        return Err("The launcher cannot delete itself.".into());
+    }
+    let exe = app.exe_dir.join(format!("{}.exe", name));
+    if !exe.exists() {
+        return Err(format!("{}.exe not found.", name));
+    }
+    fs::remove_file(&exe).map_err(|e| format!("Could not delete the exe: {}", e))?;
+    let data = app.root.join("profiles").join(name);
+    if data.exists() {
+        fs::remove_dir_all(&data).map_err(|e| format!("Exe deleted, but data folder failed: {}", e))?;
+    }
+    app.remove_registry(name);
+    app.log(&format!("deleted instance {}", name));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- pure helpers
+
+/// Extract a normalizable host from a URL-ish string.
+pub fn host_of(url: &str) -> String {
+    let u = url.trim();
+    let u = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .or_else(|| u.strip_prefix("https:"))
+        .or_else(|| u.strip_prefix("http:"))
+        .unwrap_or(u);
+    let host = u.split(['/', ':', '?', '#']).next().unwrap_or("");
+    host.trim_start_matches("www.").to_lowercase()
+}
+
+/// The omnibox decision: URL vs web search.
+pub enum Target {
+    Url(String),
+    Search(String),
+}
+
+pub fn classify_input(s: &str) -> Target {
+    let t = s.trim();
+    if t.is_empty() {
+        return Target::Search(t.into());
+    }
+    if t.starts_with("https://") || t.starts_with("http://") {
+        return Target::Url(t.into());
+    }
+    if t == "localhost" || t.starts_with("localhost:") {
+        return Target::Url(format!("http://{}", t));
+    }
+    // an IP address
+    if t.split('.').count() == 4
+        && t.split('.').all(|p| p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Target::Url(format!("http://{}", t));
+    }
+    let looks_domain = {
+        let no_space = !t.contains(char::is_whitespace);
+        let has_dot = t.contains('.');
+        let ascii_ok = t
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-:%/?=&#~+".contains(c));
+        no_space && has_dot && ascii_ok
+    };
+    if looks_domain {
+        Target::Url(format!("https://{}", t))
+    } else {
+        Target::Search(t.into())
+    }
+}
+
+pub fn search_url(engine: &str, q: &str) -> String {
+    let base = ENGINES
+        .iter()
+        .find(|(k, _, _)| *k == engine)
+        .map(|(_, _, u)| *u)
+        .unwrap_or(ENGINES[0].2);
+    format!("{}{}", base, url_encode(q))
+}
+
+/// Percent-encode for a query string (spaces -> '+').
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn random_color() -> usize {
+    use rand::Rng;
+    rand::thread_rng().gen_range(0..16)
+}
+
+fn sanitize(stem: &str) -> String {
+    let cleaned: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if cleaned.is_empty() {
+        "JarBrowser".into()
+    } else {
+        cleaned
+    }
+}
+
+fn fallback_root() -> PathBuf {
+    let la = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+        std::env::var("USERPROFILE")
+            .map(|h| format!("{}\\AppData\\Local", h))
+            .unwrap_or_else(|_| ".".into())
+    });
+    PathBuf::from(la).join("JarBrowser")
+}
+
+fn ensure_writable_dir(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".write-probe");
+    let ok = fs::write(&probe, b"t").and_then(|_| fs::remove_file(&probe)).is_ok();
+    // if create_dir_all succeeded but write failed (e.g. read-only), still ok
+    ok || dir.is_dir()
+}
+
+fn config_path(root: &Path, name: &str) -> PathBuf {
+    root.join("profiles").join(name).join("config.json")
+}
+
+fn load_config(_exe_dir: &Path, name: &str) -> Option<Config> {
+    // reads from the fixed root (config is per profile, not per exe location)
+    let root = PathBuf::from(ROOT_DIR);
+    read_json(&config_path(&root, name))
+        .or_else(|| read_json(&config_path(&fallback_root(), name)))
+}
+
+fn save_config(root: &Path, name: &str, c: &Config, merge: bool) -> std::io::Result<()> {
+    let p = config_path(root, name);
+    let final_cfg = if merge {
+        let mut old: Config = read_json(&p).unwrap_or_default();
+        if !c.engine.is_empty() {
+            old.engine = c.engine.clone();
+        }
+        if c.color != 0 || old.color == 0 {
+            old.color = c.color;
+        }
+        old.created = if old.created != 0 { old.created } else { c.created };
+        old
+    } else {
+        c.clone()
+    };
+    write_json_atomic(&p, &final_cfg)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
+    fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
+    let tmp = p.with_extension("tmp");
+    let j = serde_json::to_string_pretty(v)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    fs::write(&tmp, j)?;
+    fs::rename(&tmp, p)
+}
+
+fn has_marker(path: &Path) -> bool {
+    match fs::read(path) {
+        Ok(d) => d.len() >= MARKER.len() && &d[d.len() - MARKER.len()..] == MARKER,
+        Err(_) => false,
+    }
+}
+
+fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
+    fs::copy(&app.exe_path, target)?;
+    // ensure the copy ends with the marker (self may have been launched from
+    // an untagged copy; then append it)
+    let mut d = fs::read(target)?;
+    if d.len() < MARKER.len() || &d[d.len() - MARKER.len()..] != MARKER {
+        d.extend_from_slice(MARKER);
+        fs::write(target, d)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_extraction() {
+        assert_eq!(host_of("https://www.example.com/x?y=1"), "example.com");
+        assert_eq!(host_of("http://Example.org:8080/"), "example.org");
+        assert_eq!(host_of("https://mail.google.com/u/0/#inbox"), "mail.google.com");
+        assert_eq!(host_of("example.com"), "example.com");
+        assert_eq!(host_of(""), "");
+    }
+
+    #[test]
+    fn classify_urls_vs_search() {
+        for (q, is_url) in [
+            ("google.com", true),
+            ("  hello world ", false),
+            ("how do cats purr", false),
+            ("localhost:3000", true),
+            ("192.168.1.4", true),
+            ("github.com/Daronely/JarBrowser", true),
+            ("what is 2+2", false),
+            ("www.wikipedia.org", true),
+            ("Cats & dogs", false),
+        ] {
+            let got = matches!(classify_input(q), Target::Url(_));
+            assert_eq!(got, is_url, "query: {:?}", q);
+        }
+    }
+
+    #[test]
+    fn encode() {
+        assert_eq!(url_encode("cats and dogs"), "cats+and+dogs");
+        assert_eq!(url_encode("héllo"), "h%C3%A9llo");
+        assert_eq!(url_encode("a+b"), "a%2Bb");
+    }
+
+    #[test]
+    fn search_urls() {
+        assert_eq!(
+            search_url("google", "rust lang"),
+            "https://www.google.com/search?q=rust+lang"
+        );
+        assert_eq!(search_url("unknown", "x"), "https://www.google.com/search?q=x");
+    }
+}

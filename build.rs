@@ -14,12 +14,12 @@ fn main() {
         if usable {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/icons/jar_default.ico");
-            res.set("FileDescription", "JarBrowser - Search & Session Browser");
+            res.set("FileDescription", "JarBrowser - launcher & tabbed multi-profile browser");
             res.set("ProductName", "JarBrowser");
             res.set("OriginalFilename", "JarBrowser.exe");
             res.set("LegalCopyright", "");
-            res.set("FileVersion", "1.0.0.0");
-            res.set("ProductVersion", "1.0.0.0");
+            res.set("FileVersion", "3.0.0.0");
+            res.set("ProductVersion", "3.0.0.0");
             if let Err(e) = res.compile() {
                 println!("cargo:warning=resource compile failed: {}", e);
             }

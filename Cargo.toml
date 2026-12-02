@@ -1,20 +1,30 @@
 [package]
 name = "jarbrowser"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
-description = "JarBrowser - tabbed multi-profile search & session browser for Windows"
+description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"
 
+[lib]
+name = "jarbrowser_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jarbrowser"
+path = "src/main.rs"
+
 [dependencies]
-wry = "0.58.2"
-tao = "0.38.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"
 base64 = "0.23"
+
+# GUI stack only exists on Windows builds (keeps `cargo test --lib` GTK-free on Linux)
+[target.'cfg(windows)'.dependencies]
+wry = "0.58.2"
+tao = "0.38.0"
 windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
-    "Win32_System_Memory",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Security_Cryptography",
     "Win32_Foundation",

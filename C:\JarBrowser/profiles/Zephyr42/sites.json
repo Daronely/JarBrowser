@@ -1,0 +1,26 @@
+[
+  {
+    "host": "github.com",
+    "visits": 8,
+    "first": 1796245088,
+    "last": 1796245194
+  },
+  {
+    "host": "twitter.com",
+    "visits": 4,
+    "first": 1796245088,
+    "last": 1796245194
+  },
+  {
+    "host": "news.ycombinator.com",
+    "visits": 4,
+    "first": 1796245088,
+    "last": 1796245194
+  },
+  {
+    "host": "youtube.com",
+    "visits": 4,
+    "first": 1796245088,
+    "last": 1796245194
+  }
+]

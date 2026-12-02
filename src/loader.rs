@@ -1,10 +1,9 @@
 //! Embedded WebView2Loader.dll bootstrapper.
 //!
-//! The exe statically imports five symbols from WebView2Loader.dll, but those
-//! symbols are actually served by the trampolines defined in `main.rs`
-//! (global_asm). At startup we extract the real 160 KB loader DLL from the exe
-//! itself, LoadLibrary it from our data directory and fill the trampoline
-//! pointer table. This keeps the whole browser in ONE portable .exe file.
+//! The exe statically imports five symbols from WebView2Loader.dll, served by
+//! the trampolines in main.rs (global_asm). At startup we extract the real
+//! 160 KB loader DLL from the exe itself into the data root, LoadLibrary it
+//! and fill the trampoline pointer table — one portable .exe, no DLL beside it.
 
 use std::fs;
 use std::path::Path;
