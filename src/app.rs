@@ -142,6 +142,32 @@ pub(crate) fn internal_html(html: &str) -> String {
     html.replacen("<head>","<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'\">",1)
 }
 
+pub(crate) fn is_internal_url(text: &str) -> bool {
+    text == "http://jarui.localhost/"
+}
+
+pub(crate) fn internal_builder<'a>(context: &'a mut WebContext, html: &str) -> WebViewBuilder<'a> {
+    let content = internal_html(html).into_bytes();
+    WebViewBuilder::with_web_context(context)
+        .with_custom_protocol("jarui".into(), move |_, request| {
+            let is_root = request.uri().path() == "/";
+            wry::http::Response::builder()
+                .status(if is_root { 200 } else { 404 })
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Cache-Control", "no-store")
+                .body(std::borrow::Cow::Owned(if is_root {
+                    content.clone()
+                } else {
+                    Vec::new()
+                }))
+                .expect("valid internal HTML response")
+        })
+        .with_url("jarui://localhost/")
+        .with_devtools(false)
+        .with_navigation_handler(|url| is_internal_url(&url) || url == "about:blank")
+        .with_new_window_req_handler(|_| false)
+}
+
 fn internal_view(
     window: &Window,
     context: &mut WebContext,
@@ -150,18 +176,14 @@ fn internal_view(
     toolbar: bool,
 ) -> Result<WebView> {
     let load_proxy = proxy.clone();
-    let mut builder = WebViewBuilder::with_web_context(context)
-        .with_html(internal_html(html))
-        .with_devtools(false)
-        .with_navigation_handler(|url| url.is_empty() || url == "about:blank")
-        .with_new_window_req_handler(|_| false)
+    let mut builder = internal_builder(context, html)
         .with_ipc_handler(move |request| {
-            if request.uri().to_string() == "about:blank" && request.body().len() <= 32768 {
+            if is_internal_url(&request.uri().to_string()) && request.body().len() <= 32768 {
                 let _ = proxy.send_event(UiEvent::Ipc(request.body().clone()));
             }
         })
-        .with_on_page_load_handler(move |event, _| {
-            if matches!(event, PageLoadEvent::Finished) {
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && is_internal_url(&url) {
                 let _ = load_proxy.send_event(UiEvent::Ready);
             }
         });

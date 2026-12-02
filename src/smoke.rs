@@ -342,18 +342,15 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
     let ui_load_proxy = proxy.clone();
     let ui_ipc_proxy = proxy.clone();
     let ui_nav_proxy = proxy.clone();
-    let ui = WebViewBuilder::with_web_context(&mut ui_context)
-        .with_html(crate::app::internal_html(include_str!(
-            "../ui/manager.html"
-        )))
+    let ui = crate::app::internal_builder(&mut ui_context, include_str!("../ui/manager.html"))
         .with_navigation_handler(move |url| {
-            let allowed = url.is_empty() || url == "about:blank";
+            let allowed = crate::app::is_internal_url(&url) || url == "about:blank";
             let _ = ui_nav_proxy.send_event(Signal::UiNavigation(url));
             allowed
         })
         .with_new_window_req_handler(|_| false)
-        .with_on_page_load_handler(move |event, _| {
-            if matches!(event, PageLoadEvent::Finished) {
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, PageLoadEvent::Finished) && crate::app::is_internal_url(&url) {
                 let _ = ui_load_proxy.send_event(Signal::UiLoaded);
             }
         })
@@ -397,11 +394,11 @@ fn worker(report: &Path, root: &Path, origin: &str, restart: bool) -> Result<()>
                 }
                 Event::UserEvent(Signal::UiMessage(origin, message)) => {
                     let action: serde_json::Value = serde_json::from_str(&message)?;
-                    if origin != "about:blank" || action["action"] != "create" || action.as_object().map(|o|o.len()) != Some(1) {
+                    if !crate::app::is_internal_url(&origin) || action["action"] != "create" || action.as_object().map(|o|o.len()) != Some(1) {
                         return Err(format!("Native control-panel IPC failed: {origin}, {message}").into());
                     }
                     ui_verified = true;
-                    note(&report, "Native control panel: actual manager HTML rendered under CSP; create form sent {action:create} from about:blank")?;
+                    note(&report, "Native control panel: actual manager HTML rendered under CSP; create form sent {action:create} from isolated internal origin")?;
                     if verified.iter().all(|v|*v) {
                         finish_at = Some(Instant::now() + Duration::from_secs(2));
                         *control_flow = ControlFlow::WaitUntil(finish_at.unwrap());
