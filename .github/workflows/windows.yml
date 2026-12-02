@@ -2,7 +2,7 @@ name: Windows build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, isolated-rust]
   workflow_dispatch:
 
 permissions:
