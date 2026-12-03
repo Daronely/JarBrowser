@@ -1,14 +1,16 @@
 <div align="center">
 
-# 🫙 JarBrowser 3.3
+<img src="docs/logo.png" width="160" alt="JarBrowser logo"/>
 
-**One exe = one browser.** A tiny, self-contained Windows app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
+# 🫙 JarBrowser 3.4
+
+**One exe = one browser.** A tiny, self-contained app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 
 [![Release](https://img.shields.io/github/v/release/Daronely/JarBrowser?color=FFB020&label=download)](../../releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#)
+[![Platform](https://img.shields.io/badge/platform-Windows%20·%20Linux-0078D4.svg)](#)
 
-**JarBrowser.exe is the launcher.** Every browser you create from it is a *separate exe* with its **own cookies, sessions and passwords** — log into 10 accounts on the same site, side by side.
+**JarBrowser is the launcher.** Every browser you create from it is a *separate exe* with its **own cookies, sessions and passwords** — log into 10 accounts on the same site, side by side.
 
 </div>
 

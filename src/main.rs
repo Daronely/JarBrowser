@@ -231,7 +231,28 @@ impl Win {
             }
         }
 
-        let wv = b.build_as_child(&self.window).expect("create tab webview");
+        let wv = match b.build_as_child(&self.window) {
+            Ok(wv) => wv,
+            Err(e) => {
+                // a failed tab must not kill the whole browser
+                eprintln!("[jarbrowser] tab webview failed: {}", e);
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(
+                        std::env::var_os("JARBROWSER_HOME")
+                            .map(std::path::PathBuf::from)
+                            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/jarbrowser")))
+                            .map(|d| d.join("crash.log"))
+                            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/crash.log")),
+                    )
+                {
+                    use std::io::Write;
+                    let _ = writeln!(f, "tab webview failed: {}", e);
+                }
+                return;
+            }
+        };
         let hwnd: u64 = wv.id().parse().unwrap_or(0);
         slot.store(hwnd, Ordering::SeqCst);
         self.tabs.push(Tab { wv, url: tab_url, title });
@@ -329,6 +350,41 @@ fn window_icon(app: &jbl::App) -> Option<Icon> {
 }
 
 fn main() {
+    // ---- WebKitGTK compatibility (fixes the Ubuntu SIGABRT crash) ----
+    // The DMABUF renderer aborts on some Mesa/GTK combos; the EGL path and the
+    // X11 backend are the stable ones. Only set what the user hasn't set.
+    #[cfg(not(windows))]
+    {
+        for k in ["WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE"] {
+            if std::env::var_os(k).is_none() {
+                std::env::set_var(k, "1");
+            }
+        }
+        // prefer X11: Wayland's gtk webkit path is the flaky one on Ubuntu 24+
+        if std::env::var_os("GDK_BACKEND").is_none() {
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+    }
+
+    // log panics to a file next to the data so crash reports have a cause
+    #[cfg(not(windows))]
+    {
+        let log_dir = std::env::var_os("JARBROWSER_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/jarbrowser")))
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let log_path = log_dir.join("crash.log");
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Ok(mut f) = std::fs::File::create(&log_path) {
+                use std::io::Write;
+                let _ = writeln!(f, "JarBrowser {} panic at {}", env!("CARGO_PKG_VERSION"), jbl::now());
+                let _ = writeln!(f, "{}", info);
+            }
+            default_hook(info);
+        }));
+    }
+
     let app = jbl::App::init(std::env::current_exe().unwrap_or_else(|_| "JarBrowser.exe".into()));
 
     #[cfg(windows)]
@@ -337,7 +393,6 @@ fn main() {
             "JarBrowser could not start WebView2.\n\n{}\n\nIf the WebView2 Runtime is missing, install it from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
             e
         ));
-        return;
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -483,7 +538,10 @@ fn open_launcher(
         .with_min_inner_size(LogicalSize::new(560.0, 420.0))
         .with_window_icon(window_icon(app))
         .build(el)
-        .expect("launcher window");
+        .unwrap_or_else(|e| {
+            eprintln!("[jarbrowser] launcher window failed: {}", e);
+            std::process::exit(1);
+        });
 
     let wid = window.id();
     let scale = window.scale_factor();
@@ -498,7 +556,7 @@ fn open_launcher(
         .with_navigation_handler(|uri| !uri.starts_with("http"))
         .with_clipboard(true)
         .build(&window)
-        .expect("launcher webview");
+        .unwrap_or_else(|e| webview_fatal("launcher", &e));
 
     wins.insert(
         wid,
@@ -529,7 +587,10 @@ fn open_browser(
         .with_min_inner_size(LogicalSize::new(560.0, 420.0))
         .with_window_icon(window_icon(app))
         .build(el)
-        .expect("browser window");
+        .unwrap_or_else(|e| {
+            eprintln!("[jarbrowser] browser window failed: {}", e);
+            std::process::exit(1);
+        });
 
     let wid = window.id();
     let scale = window.scale_factor();
@@ -548,7 +609,7 @@ fn open_browser(
         // chrome never navigates to the web; internal load_html must pass
         .with_navigation_handler(|uri| !uri.starts_with("http"))
         .build_as_child(&window)
-        .expect("chrome webview");
+        .unwrap_or_else(|e| webview_fatal("browser chrome", &e));
 
     let mut w = Win {
         window,
@@ -688,6 +749,25 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
             w.close_tab(idx);
         }
+        "duptab" => {
+            // duplicate the active tab: re-open its URL in a new tab
+            let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
+            let url = w.tabs.get(idx).map(|t| t.url.clone()).unwrap_or_default();
+            if !url.is_empty() {
+                w.pending_tab = Some(Some(url));
+            }
+        }
+        "nexttab" => {
+            // cycle: Ctrl+Tab / Ctrl+Shift+Tab (dir 1 / -1)
+            let dir = if v.get("dir").and_then(|c| c.as_i64()).unwrap_or(1) < 0 { -1i64 } else { 1i64 };
+            let n = w.tabs.len() as i64;
+            if n > 1 {
+                let cur = w.active as i64;
+                let nxt = ((cur + dir) % n + n) % n;
+                w.active = nxt as usize;
+                w.show_active();
+            }
+        }
 
         // ---- internal pages ----
         "vault" => {
@@ -748,6 +828,21 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             if app.vault_remove(idx) {
                 w.render_internal(app, ui::vault_page(app), "Passwords");
                 toast(&w.chrome, "Password deleted", true);
+            }
+        }
+        "pwduser" => {
+            // copy the username of a saved login
+            let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
+            if let Some(e) = app.vault().get(idx) {
+                let user = if e.user == "(manual)" { String::new() } else { e.user.clone() };
+                if user.is_empty() {
+                    toast(&w.chrome, "No username saved for this login", false);
+                } else {
+                    eval(
+                        &w.chrome,
+                        &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(&user)),
+                    );
+                }
             }
         }
         "pwdcopy" => {
@@ -907,7 +1002,7 @@ fn tab_msg(
             return;
         }
         "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
-        | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwdreveal" | "pwddel"
+        | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwduser" | "pwdreveal" | "pwddel"
         | "pwdsave2" => {
             let w = wins.get_mut(&wid).unwrap();
             let proxy = current_proxy();
@@ -1023,8 +1118,27 @@ fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
+fn webview_fatal(which: &str, e: &wry::Error) -> ! {
+    #[cfg(windows)]
+    {
+        fatal(&format!(
+            "JarBrowser could not create the {} webview.\n\n{}\n\nOn Linux this is usually missing WebKitGTK: sudo apt install libwebkit2gtk-4.1-0",
+            which, e
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let msg = format!(
+            "JarBrowser could not create the {} webview:\n{}\n\nFix: sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0\n(log: ~/.local/share/jarbrowser/crash.log)",
+            which, e
+        );
+        eprintln!("{}", msg);
+        std::process::exit(1);
+    }
+}
+
 #[cfg(windows)]
-fn fatal(msg: &str) {
+fn fatal(msg: &str) -> ! {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE,
@@ -1035,9 +1149,10 @@ fn fatal(msg: &str) {
         let style: MESSAGEBOX_STYLE = MB_OK | MB_ICONERROR;
         let _ = MessageBoxW(None, PCWSTR(wide.as_ptr()), PCWSTR(cap.as_ptr()), style);
     }
+    std::process::exit(1);
 }
 
-#[cfg(not(any(windows)))]
+#[cfg(not(windows))]
 #[allow(dead_code)]
 fn fatal(msg: &str) {
     eprintln!("JarBrowser: {}", msg);

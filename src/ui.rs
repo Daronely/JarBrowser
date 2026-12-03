@@ -147,12 +147,13 @@ fn shell(title: &str, accent: &str, extra: &str) -> String {
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
 <style>
 @font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
-:root {{
+:root {{ --focus: #1a6fee;
   --jb:{a}; --jb-soft:{a_soft}; --jb-tint:{a_tint};
-  --ink:#1a2333; --sub:#69758f; --line:#e6eaf2; --bg:#f6f8fc; --card:#ffffff;
+  --ink:#1a2333; --sub:#69758f; --line:#e6eaf2; --bg:#f8fafd; --card:#ffffff;
   --radius:14px;
 }}
 * {{ box-sizing:border-box; }}
+:focus-visible {{ outline:2px solid var(--focus); outline-offset:2px; }}
 html,body {{ margin:0; padding:0; }}
 body {{
   font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
@@ -162,6 +163,8 @@ body {{
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
 code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padding:1px 6px; border-radius:6px; font-size:.85em; }}
 ::selection {{ background:{a_sel}; }}
+.btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
 .btn {{
   font:inherit; font-weight:560; cursor:pointer; border:1px solid var(--line);
   background:#fff; color:var(--ink); border-radius:10px; padding:9px 16px;
@@ -200,11 +203,12 @@ fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
 <style>
 @font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
-:root {{
+:root {{ --focus: #1a6fee;
   --jb:{a}; --ink:#e6edf3; --sub:#8b98ab; --line:#1e2530; --bg:#0d1117; --card:#11161f;
   --radius:16px;
 }}
 * {{ box-sizing:border-box; }}
+:focus-visible {{ outline:2px solid var(--focus); outline-offset:2px; }}
 html,body {{ margin:0; padding:0; }}
 body {{
   font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
@@ -286,6 +290,8 @@ header .titles .tag { font-size:.62rem; font-weight:700; letter-spacing:.13em; c
 header .titles .sub { color:#7c8899; font-size:.82rem; margin-top:3px; }
 header .grow { flex:1; }
 /* ---------- buttons ---------- */
+.btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
 .btn { display:inline-flex; align-items:center; gap:8px; border:none; border-radius:12px; cursor:pointer;
   font:inherit; font-weight:620; transition:transform .1s, filter .12s, background .12s; }
 .btn:active { transform:translateY(1px); }
@@ -382,14 +388,18 @@ header .grow { flex:1; }
   background-repeat:no-repeat; background-position:center; background-size:60%; }
 /* save row */
 #panel .psave { padding:18px 22px; border-top:1px solid #1a2130; display:flex; gap:12px; }
-#panel .psave .btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
+#panel .psave .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
 .btn.save { background:#e6edf3; color:#0c0f14; }
 .btn.save:hover { filter:brightness(.95); }
 .btn.ghost { background:#141927; color:#c4cdd8; border:1px solid #232c3c; font-weight:560; }
 .btn.ghost:hover { background:#1a2130; }
 /* danger */
 .danger { margin-top:30px; padding-top:22px; border-top:1px solid #1a2130; }
-.danger .btn { width:100%; justify-content:center; background:#1a0f12; color:#ff8f85;
+.danger .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn { width:100%; justify-content:center; background:#1a0f12; color:#ff8f85;
   border:1px solid #3c1d1a; padding:11px 10px; font-size:13px; font-weight:600; }
 .danger .btn:hover { background:#241316; border-color:#5b2a28; }
 .foot { margin-top:44px; text-align:center; color:#4a5568; font-size:.75rem; }
@@ -664,10 +674,11 @@ html,body { height:100%; }
 button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 [data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo { cursor:pointer; }
 .tab { display:flex; align-items:center; gap:8px; height:33px; flex:0 1 200px; min-width:90px;
+  transition:background .12s, box-shadow .12s;
   padding:0 6px 0 12px; border-radius:9px 9px 0 0; background:#c9cfd9; color:#414c5e;
   cursor:pointer; user-select:none; transition:background .1s; }
 .tab:hover { background:#d6dce6; }
-.tab.on { background:#fff; color:#1a2333; box-shadow:0 -1px 3px rgba(16,24,40,.06); }
+.tab.on {{ background:#fff; color:#1a2333; box-shadow:0 -1px 4px rgba(16,24,40,.10); font-weight:600; }}
 .tab .fav { width:15px; height:15px; border-radius:5px; background:var(--c); opacity:.8;
   color:var(--jb-tint); font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .tab .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }
@@ -687,6 +698,8 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 #bar { display:flex; align-items:center; gap:6px; background:#fff; padding:7px 10px;
   box-shadow:0 1px 3px rgba(20,28,45,.07); }
 .nav { width:36px; height:36px; border-radius:10px; border:none; background:transparent;
+  transition:background .12s, transform .1s;
+.nav:hover {{ transform:translateY(-1px); }}
   display:flex; align-items:center; justify-content:center; color:#3c4658; font-size:16px; }
 .nav:hover { background:#eef1f7; }
 #omni { flex:1; display:flex; align-items:center; gap:9px; height:40px;
@@ -700,6 +713,7 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 #url::placeholder { color:#9aa3b2; }
 .act { width:36px; height:36px; border-radius:10px; border:none; background:transparent;
   display:flex; align-items:center; justify-content:center; color:#3c4658; font-size:15px; }
+.nav:active, .act:active {{ transform:scale(.94); }}
 .act:hover { background:#eef1f7; }
 #jarbtn { display:flex; align-items:center; gap:6px; padding:3px 12px 3px 4px; border-radius:999px;
   background:#EEF1F7; font-weight:620; font-size:12px; color:var(--jb-tint); }
@@ -766,8 +780,16 @@ el('url').addEventListener('keydown', function(e){{
   if (e.key==='Enter') go();
   if (e.key==='Escape') el('url').blur();
 }});
+document.getElementById('tabs').addEventListener('contextmenu', function (e) {{
+  var tab = e.target.closest ? e.target.closest('.tab') : null;
+  if (tab) {{
+    e.preventDefault();
+    JarBrowser.send({{cmd:'duptab', idx:+tab.getAttribute('data-i')}});
+  }}
+}});
 window.addEventListener('keydown', function(e){{
   var c=e.ctrlKey||e.metaKey;
+  if (c && e.key==='Tab') {{ e.preventDefault(); JarBrowser.send({{cmd:'nexttab', dir:(e.shiftKey?-1:1)}}); return; }}
   if (c && e.key==='l') {{ e.preventDefault(); JarChrome.focusOmni(); }}
   if (c && e.key==='t') {{ e.preventDefault(); JarBrowser.send({{cmd:'newtab'}}); }}
   if (c && e.key==='w') {{ e.preventDefault(); JarBrowser.send({{cmd:'closetab', idx:ACTIVE}}); }}
@@ -900,6 +922,7 @@ pub fn vault_page(app: &jbl::App) -> String {
   <div class="acts">
     <button class="btn" data-cmd="pwdreveal" data-idx="{i}">Show</button>
     <button class="btn" data-cmd="pwdcopy" data-idx="{i}">Copy</button>
+    <button class="btn" data-cmd="pwduser" data-idx="{i}" title="Copy username">Copy user</button>
     <button class="btn danger" data-cmd="pwddel" data-idx="{i}">Delete</button>
   </div>
 </div>"#,
@@ -926,16 +949,18 @@ pub fn vault_page(app: &jbl::App) -> String {
 #filter:focus { border-color:var(--jb); }
 #addform { margin:12px 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
   background:#f3f6fb; display:none; }
-#addform.open { display:block; }
+#addform.open { display:block; box-shadow:0 6px 18px rgba(23,32,56,.08); }
 .af-row { display:flex; align-items:center; gap:10px; margin:7px 0; }
 .af-row label { width:88px; color:var(--sub); font-size:.82rem; font-weight:600; }
 .af-row input { flex:1; font:inherit; padding:8px 11px; border:1px solid var(--line); border-radius:9px; }
 .af-row input:focus { outline:none; border-color:var(--jb); }
 .af-btns { margin-top:12px; }
-#af-err { color:#b3261e; margin:8px 0 0; }
+#af-err { color:#b3261e; margin:8px 0 0; display:none; }
+#af-err.show { display:block; }
 .vrow { display:flex; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--line);
   border-radius:13px; margin-bottom:9px; background:#fbfcfe; transition:border-color .12s; }
-.vrow:hover { border-color:#d5dcea; }
+.vrow:hover {{ border-color:#d5dcea; transform:translateY(-1px); box-shadow:0 3px 10px rgba(20,30,55,.06); }}
+.vrow {{ transition:border-color .12s, box-shadow .12s, transform .12s; }}
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
   background:#EEF1F7; color:var(--jb-tint);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
@@ -944,7 +969,9 @@ pub fn vault_page(app: &jbl::App) -> String {
 .meta { color:var(--sub); font-size:.79rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pw { width:160px; font-family:'Cascadia Code',Consolas,monospace; font-size:.86rem; color:#3d475a; }
 .acts { display:flex; gap:6px; flex-shrink:0; }
-.acts .btn { padding:7px 13px; font-size:.82rem; }
+.acts .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn { padding:7px 13px; font-size:.82rem; }
 .empty { color:var(--sub); text-align:center; padding:46px 12px; line-height:2.1; }
 .sec { margin-top:18px; }
 "#;
@@ -958,7 +985,7 @@ pub fn vault_page(app: &jbl::App) -> String {
   <div class="card">
     <input id="filter" placeholder="Search logins…"/>
     <button class="btn" id="addrow-btn" data-cmd="pwdadd"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Add manually</button>
-    <div id="addform" style="display:none">
+    <div id="addform">
       <div class="af-row"><label>Site</label><input id="af-host" placeholder="example.com" spellcheck="false"/></div>
       <div class="af-row"><label>Username</label><input id="af-user" placeholder="you@example.com" spellcheck="false" autocomplete="off"/></div>
       <div class="af-row"><label>Password</label><input id="af-pass" type="password" placeholder="••••••••" autocomplete="off"/></div>
@@ -966,7 +993,7 @@ pub fn vault_page(app: &jbl::App) -> String {
         <button class="btn primary" id="af-save" data-cmd="pwdsave2">Save login</button>
         <button class="btn ghost" id="af-cancel" data-cmd="pwdcancel">Cancel</button>
       </div>
-      <p class="hint" id="af-err" style="display:none"></p>
+      <p class="hint" id="af-err"></p>
     </div>
     {rows}
     <p class="hint sec">Sealed with {seal} — only you can open this jar. Saved logins autofill on their sites, and anything you add by hand is kept just as safe.</p>
@@ -993,25 +1020,26 @@ document.getElementById('af-pass').addEventListener('keydown', function (e) {{ i
   window.__jarbAF = {{
     toggle: function () {{
       form.classList.toggle('open');
+      document.getElementById('af-err').classList.remove('show');
       if (form.classList.contains('open')) document.getElementById('af-host').focus();
     }},
     cancel: function () {{
       form.classList.remove('open');
       ['af-host','af-user','af-pass'].forEach(function (i) {{ document.getElementById(i).value=''; }});
-      var er = document.getElementById('af-err'); er.style.display='none';
+      document.getElementById('af-err').classList.remove('show');
     }},
     send: function () {{
       var d = readData();
       var er = document.getElementById('af-err');
       if (!d.host || !d.pass) {{
         er.textContent = 'Site and password are required.';
-        er.style.display = '';
+        er.classList.add('show');
         return;
       }}
       er.style.display = 'none';
       JarBrowser.send(d);
     }},
-    error: function (msg) {{ var er = document.getElementById('af-err'); er.textContent = msg; er.style.display=''; }},
+    error: function (msg) {{ var er = document.getElementById('af-err'); er.textContent = msg; er.classList.add('show'); }},
     done: function () {{ window.__jarbAF.cancel(); }}
   }};
 }})();
@@ -1075,7 +1103,9 @@ pub fn settings_page(app: &jbl::App) -> String {
 .row:first-of-type { border-top:none; }
 .pill { display:inline-block; padding:3px 11px; border-radius:999px; background:#eef1f7;
   color:#47536b; font-size:.8rem; margin:2px; }
-.danger-zone .btn { margin-right:8px; }
+.danger-zone .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn { margin-right:8px; }
 "#;
 
     format!(
@@ -1195,7 +1225,9 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 .host { font-weight:640; font-size:.95rem; }
 .meta { color:var(--sub); font-size:.79rem; }
 .acts { flex-shrink:0; }
-.acts .btn { padding:7px 13px; font-size:.82rem; }
+.acts .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn { padding:7px 13px; font-size:.82rem; }
 .empty { color:var(--sub); text-align:center; padding:46px 12px; line-height:2.1; }
 "#;
 
