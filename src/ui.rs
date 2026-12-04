@@ -196,7 +196,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
     )
 }
 
-fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
+pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
     let a_sel = rgba_of(accent, 0.40);
     #[allow(unused_variables)]
     let a_glow = rgba_of(accent, 0.07);
@@ -282,6 +282,15 @@ body { background:#0b0e14; color:#e6edf3; overflow-x:hidden; }
     radial-gradient(900px 460px at 105% 12%, rgba(56,72,102,.14), transparent 70%),
     linear-gradient(180deg,#0b0e14 0%, #0d1118 100%); }
 .wrap { max-width:980px; margin:0 auto; padding:40px 28px 60px; position:relative; }
+/* ---------- section nav ---------- */
+nav.sections {{ display:flex; gap:8px; margin:0 0 26px; padding:5px; background:#12161f;
+  border:1px solid #1d2431; border-radius:14px; width:fit-content; }}
+nav.sections button {{ display:inline-flex; align-items:center; gap:8px; padding:9px 18px; font:inherit;
+  font-size:13.5px; font-weight:640; color:#8b98ab; background:none; border:none; border-radius:10px;
+  cursor:pointer; transition:background .12s,color .12s; }}
+nav.sections button:hover {{ color:#e6edf3; }}
+nav.sections button.on {{ background:#1a2230; color:#f4f7fb; }}
+nav.sections button.on svg {{ color:VARACC; }}
 /* ---------- header ---------- */
 header { display:flex; align-items:center; gap:16px; margin-bottom:30px; }
 header .jar { filter:drop-shadow(0 10px 34px rgba(0,0,0,.42)); }
@@ -535,9 +544,14 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
       <div class="sub">{n} isolated browser{npl} — each with its own cookies &amp; passwords</div>
     </div>
     <div class="grow"></div>
-    <button class="btn vpnbtn" data-cmd="vpnopen" id="vpn-btn">{ibolt} VPN</button>
     <button class="btn create" data-cmd="create" id="create-btn">{iplus} New jar</button>
   </header>
+  <nav class="sections" id="secnav">
+    <button data-sec="jars" class="on">{ibrowser} Jars</button>
+    <button data-sec="vpn">{ibolt} VPN</button>
+    <button data-sec="settings">{ishield} Settings</button>
+  </nav>
+  <div id="sec-jars">
   <div class="search">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="q" type="text" placeholder="Search your jars…" autocomplete="off"/>
@@ -545,12 +559,17 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div class="shelf-title"><h2>Your jars</h2><span class="cnt">{n} total</span></div>
   <div class="grid">{cards}</div>
   <div class="foot">double-click a jar to open it · data root <code>{root}</code></div>
+  </div>
+  <div id="sec-vpn" class="secload" data-page="vpn">Loading the VPN section…</div>
+  <div id="sec-settings" class="secload" data-page="settings">Loading settings…</div>
 </div>
 <div id="veil"></div>
 <aside id="panel" aria-hidden="true"></aside>"#,
         jar = jar_svg(accent, 46),
         iplus = icon("plus", 15),
         ibolt = icon("bolt", 15),
+        ibrowser = icon("browser", 15),
+        ishield = icon("shield", 15),
         n = instances.len(),
         npl = if instances.len() == 1 { "" } else { "s" },
         root = esc(app.root.to_string_lossy().as_ref()),
@@ -562,6 +581,22 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
         r#"{page}{body}<script>
 {ident}
 JarBrowser.bind(document);
+
+// ---------------- section nav ----------------
+document.getElementById('secnav').addEventListener('click', function (e) {{
+  var b = e.target.closest ? e.target.closest('[data-sec]') : null;
+  if (!b) return;
+  var sec = b.getAttribute('data-sec');
+  document.querySelectorAll('#secnav button').forEach(function (x) {{ x.classList.toggle('on', x === b); }});
+  document.getElementById('sec-jars').style.display = sec === 'jars' ? '' : 'none';
+  document.getElementById('sec-vpn').style.display = sec === 'vpn' ? '' : 'none';
+  document.getElementById('sec-settings').style.display = sec === 'settings' ? '' : 'none';
+  var host = document.getElementById('sec-' + sec);
+  if (host && host.classList.contains('secload') && !host.dataset.loaded) {{
+    host.dataset.loaded = '1';
+    JarBrowser.send({{ cmd: 'secload', page: host.getAttribute('data-page') }});
+  }}
+}});
 
 // ---------------- search ----------------
 document.getElementById('q').addEventListener('input', function () {{
@@ -1651,6 +1686,11 @@ mod dump_tests {
             ("vault", super::vault_page(&browser_app)),
             ("settings", super::settings_page(&browser_app)),
             ("vpn", super::vpn_dump_page(&browser_app)),
+            ("launcher_vpn", crate::launcher_vpn::launcher_vpn_page(
+                &launcher_app,
+                &std::sync::Arc::new(crate::vpn::VpnService::new()),
+            )),
+            ("launcher_settings", crate::launcher_settings::launcher_settings_page(&launcher_app)),
             (
                 "sitedata",
                 super::sitedata_page(

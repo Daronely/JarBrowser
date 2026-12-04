@@ -221,7 +221,29 @@ impl Win {
                 }
             })
             .with_clipboard(true)
-            .with_devtools(false);
+            .with_devtools(false)
+            // downloads land in the configured folder; toast when done
+            .with_download_started_handler({
+                let dir = app.downloads_dir();
+                move |_url, path: &mut std::path::PathBuf| {
+                    if let Some(name) = path.file_name() {
+                        *path = dir.join(name);
+                    }
+                    true
+                }
+            })
+            .with_download_completed_handler({
+                let proxy = current_proxy();
+                let s_ipc2 = slot.clone();
+                move |_url, path, ok| {
+                    // resolve the tab (hwnd slot) and toast on its chrome
+                    let hwnd = s_ipc2.load(Ordering::SeqCst);
+                    let name = path
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                        .unwrap_or_else(|| "file".into());
+                    let _ = proxy.send_event(UserEvent::DownloadDone(hwnd, name, ok));
+                }
+            });
 
         // route this tab through the tunnel when the VPN is up
         let b = if let Some((host, port)) =
@@ -332,6 +354,8 @@ enum UserEvent {
     VpnChanged,
     /// open a browser window focused on the VPN page (from the launcher)
     OpenVpn,
+    /// a tab finished a download (hwnd, file name, ok)
+    DownloadDone(u64, String, bool),
 }
 
 thread_local! {
@@ -435,8 +459,9 @@ fn main() {
 
     // ---- VPN: one service per process, shared by all windows ----
     let vpn = Arc::new(jbl::vpn::VpnService::new());
-    // per-profile vpn.json: each jar remembers its own VPN configs
-    vpn.use_data_dir(app.profile.clone());
+    // VPN configs are shared installation-wide (root/vpn.json): the launcher
+    // manages them; every jar's quick panel picks from the same list
+    vpn.use_data_dir(app.root.clone());
     let vpn_rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -492,6 +517,16 @@ fn main() {
 
     let mut ctx = WebContext::new(Some(app.wv2.clone()));
     let mut wins: HashMap<WindowId, Win> = HashMap::new();
+
+    // auto-connect the most recent saved config when enabled in settings
+    if app.settings().vpn_auto_connect {
+        if let Some((_key, raw)) = vpn.configs().into_iter().last() {
+            let raw = raw.clone();
+            if let Err(e) = vpn.connect(&raw, vpn_rt.handle().clone()) {
+                eprintln!("[jarbrowser] vpn auto-connect: {}", e);
+            }
+        }
+    }
 
     if app.is_launcher {
         open_launcher(&event_loop, &mut ctx, &proxy, &app, &mut wins);
@@ -588,6 +623,19 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::DownloadDone(hwnd, name, ok)) => {
+                for w in wins.values() {
+                    if w.tab_index_by_hwnd(hwnd).is_some() {
+                        let msg = if ok {
+                            format!("Downloaded: {}", name)
+                        } else {
+                            format!("Download failed: {}", name)
+                        };
+                        toast(&w.chrome, &msg, ok);
+                        break;
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::VpnTick) => {
                 vpn_tick(&vpn, &mut wins);
             }
@@ -595,6 +643,12 @@ fn main() {
                 // rebuild every browser window's tabs so they pick up (or drop)
                 // the proxy; internal pages stay as-is
                 rebuild_all_tabs(&vpn, &mut ctx, &app, &mut wins);
+                // and re-render the launcher's VPN section (status card flips)
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        refresh_launcher_vpn(&app, &vpn, w);
+                    }
+                }
             }
             Event::UserEvent(UserEvent::NewTab(url)) => {
                 if let Some((wid, _)) = wins
@@ -610,6 +664,7 @@ fn main() {
             Event::UserEvent(UserEvent::OpenVpn) => {
                 // any open browser window -> load the VPN page there;
                 // the launcher alone -> open a browser window on it
+                // (the launcher's own VPN section is reached via the nav)
                 if wins.values().any(|w| !w.is_launcher) {
                     for w in wins.values_mut() {
                         if !w.is_launcher {
@@ -640,8 +695,12 @@ fn main() {
                 }
             }
             Event::WindowEvent { event: WindowEvent::Focused(f), window_id, .. } if f => {
-                if let Some(w) = wins.get(&window_id) {
-                    if let Some(t) = w.tabs.get(w.active) {
+                // a focused launcher re-reads the folder: jars created while we
+                // were in the background (or by hand) appear without a restart
+                if let Some(w) = wins.get_mut(&window_id) {
+                    if w.is_launcher {
+                        reload_launcher(&app, w);
+                    } else if let Some(t) = w.tabs.get(w.active) {
                         let _ = t.wv.focus();
                     }
                 }
@@ -806,6 +865,70 @@ fn chrome_msg(
             open_folder(&dir);
         }
         "refresh" => reload_launcher(app, w),
+
+        // ---- launcher sections (Jars / VPN / Settings nav) ----
+        "secload" => {
+            let page = str_of("page");
+            let html = match page {
+                "vpn" => jbl::launcher_vpn::launcher_vpn_page(app, vpn),
+                "settings" => jbl::launcher_settings::launcher_settings_page(app),
+                _ => String::new(),
+            };
+            if !html.is_empty() {
+                // sections render INSIDE the launcher webview: replace the
+                // host div's content, not the whole document (keeps the nav)
+                let js = format!(
+                    "(function(){{var h=document.getElementById('sec-{}');                     if(h){{h.innerHTML={};h.classList.remove('secload');}}}})();",
+                    page,
+                    serde_json::to_string(&html).unwrap_or_default()
+                );
+                eval(&w.chrome, &js);
+                // re-run identity + binding for the freshly injected DOM
+                eval(&w.chrome, &ui::identity_js(app));
+                eval(&w.chrome, "if(window.JarBrowser)JarBrowser.bind(document);");
+            }
+        }
+        "vpnauto" => {
+            let on = v.get("on").and_then(|c| c.as_bool()).unwrap_or(false);
+            let mut s = app.settings();
+            s.vpn_auto_connect = on;
+            app.settings_save(&s);
+        }
+        "setengine" => {
+            let engine = str_of("engine");
+            if jbl::ENGINES.iter().any(|(id, _, _)| *id == engine) {
+                app.set_engine(engine);
+                let js = "document.querySelectorAll('[data-cmd=setengine]').forEach(function(b){                          b.classList.toggle('on', b.getAttribute('data-engine')==='.E.');});"
+                    .replace(".E.", engine);
+                eval(&w.chrome, &js);
+                toast(&w.chrome, &format!("Default engine: {}", engine), true);
+            }
+        }
+        "savedownloads" => {
+            let dir = str_of("dir");
+            let mut s = app.settings();
+            s.downloads_dir = dir.trim().to_string();
+            app.settings_save(&s);
+            // show the effective dir immediately
+            let eff = app.downloads_dir();
+            let js = format!(
+                "(function(){{var e=document.getElementById('ddir');if(e)e.textContent={};}})();",
+                serde_json::to_string(&eff.to_string_lossy().as_ref()).unwrap_or_default()
+            );
+            eval(&w.chrome, &js);
+            toast(&w.chrome, "Downloads folder saved", true);
+        }
+        "openbrowsers" => open_folder(&app.exe_dir),
+        "opendownloads" => open_folder(&app.downloads_dir()),
+        "copybrowsers" => {
+            let p = app.exe_dir.to_string_lossy().to_string();
+            let js = format!(
+                "if(navigator.clipboard)navigator.clipboard.writeText({});",
+                serde_json::to_string(&p).unwrap_or_default()
+            );
+            eval(&w.chrome, &js);
+            toast(&w.chrome, "Path copied", true);
+        }
         "rename" => {
             let old = str_of("name");
             let new = str_of("newname");
@@ -839,7 +962,12 @@ fn chrome_msg(
             let _ = proxy.send_event(UserEvent::OpenVpn);
         }
         "vpn" => {
-            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            if w.is_launcher {
+                // focus the launcher's VPN section
+                eval(&w.chrome, "document.getElementById('secnav')                 .querySelector('[data-sec=vpn]').click();");
+            } else {
+                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            }
         }
         "vpnconnect" => {
             let raw = str_of("raw");
@@ -849,7 +977,11 @@ fn chrome_msg(
             }
             match vpn.connect(raw, vpn_rt.handle().clone()) {
                 Ok(()) => {
-                    w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                    if w.is_launcher {
+                        refresh_launcher_vpn(app, vpn, w);
+                    } else {
+                        w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                    }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -857,11 +989,20 @@ fn chrome_msg(
         "vpndisconnect" => {
             vpn.disconnect();
             let _ = proxy.send_event(UserEvent::VpnChanged);
-            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            if w.is_launcher {
+                refresh_launcher_vpn(app, vpn, w);
+            } else {
+                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            }
         }
         "vpndelete" => {
             vpn.delete_config(str_of("name"));
-            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            if w.is_launcher {
+                refresh_launcher_vpn(app, vpn, w);
+            } else {
+                // the browser panel never deletes; keep it stable
+                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+            }
         }
         "vpnconnectsaved" => {
             let name = str_of("name");
@@ -877,7 +1018,11 @@ fn chrome_msg(
             }
             match vpn.connect(&raw, vpn_rt.handle().clone()) {
                 Ok(()) => {
-                    w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                    if w.is_launcher {
+                        refresh_launcher_vpn(app, vpn, w);
+                    } else {
+                        w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                    }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -1126,10 +1271,15 @@ fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) 
         .current()
         .map(|h| serde_json::to_string(&h.status()).unwrap_or_default())
         .unwrap_or_else(|| "null".into());
+    let push = format!("if(window.VpnUI)VpnUI.push({});", st);
     for w in wins.values() {
+        if w.is_launcher {
+            // the launcher's VPN section (only when it has been opened)
+            eval(&w.chrome, &push);
+        }
         for t in &w.tabs {
             if t.url.is_empty() && t.title == "VPN" {
-                eval(&t.wv, &format!("if(window.VpnUI)VpnUI.push({});", st));
+                eval(&t.wv, &push);
             }
         }
     }
@@ -1158,6 +1308,18 @@ fn rebuild_all_tabs(
             w.new_tab(ctx, app, u);
         }
     }
+}
+
+/// Re-render the launcher's VPN section in place (keeps the nav + jars).
+fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
+    let html = jbl::launcher_vpn::launcher_vpn_page(app, vpn);
+    let js = format!(
+        "(function(){{var h=document.getElementById('sec-vpn');         if(h){{h.innerHTML={};h.classList.remove('secload');h.dataset.loaded='1';}}}})();",
+        serde_json::to_string(&html).unwrap_or_default()
+    );
+    eval(&w.chrome, &js);
+    eval(&w.chrome, &ui::identity_js(app));
+    eval(&w.chrome, "if(window.JarBrowser)JarBrowser.bind(document);");
 }
 
 fn reload_launcher(app: &jbl::App, w: &mut Win) {

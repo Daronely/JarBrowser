@@ -164,9 +164,14 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         )
         .map_err(|e| format!("UpdateResourceW RT_GROUP_ICON: {}", e))?;
 
-        let _ = EndUpdateResourceW(handle, false);
+        // commit; on failure DISCARD the whole update instead of writing a
+        // half-updated exe (false = discard, true = commit)
+        EndUpdateResourceW(handle, true)
+            .map_err(|e| format!("EndUpdateResource: {}", e))?;
     }
 
+    // marker only after a committed icon update — a failed update must never
+    // leave an unlisted exe behind (it would vanish from the launcher)
     append_marker(path).map_err(|e| format!("re-append marker: {}", e))?;
     Ok(())
 }

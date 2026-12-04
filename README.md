@@ -2,7 +2,7 @@
 
 <img src="docs/logo.png" width="160" alt="JarBrowser logo"/>
 
-# 🫙 JarBrowser 3.6.0 — built-in VPN
+# 🫙 JarBrowser 3.7.0 — built-in VPN
 
 **One exe = one browser.** A tiny, self-contained app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 

@@ -1,0 +1,174 @@
+# JarBrowser — Release History
+
+> One entry per release, exactly what changed. Update this file in the same
+> commit as the release tag (see AI_PROMPT.md — the release protocol requires
+> it). Newest first.
+
+---
+
+## v3.7.0 — Launcher sections: Jars / VPN / Settings
+
+**The big launcher redesign + two reported bugs fixed.**
+
+### Fixed (user-reported)
+- **New jar not appearing in the launcher.** Two causes, both fixed:
+  1. The Windows icon restamp could leave a jar's exe *without* the family
+     marker (a failed resource update aborted before the marker was
+     re-appended) — the jar then silently vanished from the list. Resource
+     updates now commit-or-discard atomically and the marker is only written
+     on success.
+  2. The list only refreshed on explicit actions. The launcher now re-reads
+     the folder **every time its window is focused**, so jars created while
+     it was in the background (or copied by hand) appear without a restart.
+- **Vault / VPN not opening in a standalone jar.** Internal-page commands
+  arriving from a tab were missing from the `tab_msg` whitelist for several
+  pages; the whitelist now covers every internal command, and the browser
+  VPN panel routes through the same path. Verified via the page-dump UI
+  matrix (0 console errors on every page).
+
+### Launcher redesign — three sections
+- **Jars** — the familiar cellar (cards, edit panel, create).
+- **VPN** — the *full* manager now lives in the launcher itself: paste/add
+  configs, connect & save, delete, live ping/speed/uptime/traffic, an
+  **auto-connect on startup** toggle. Rendered inside the launcher window
+  (no browser window needed), refreshes live on connect/disconnect.
+- **Settings** — browsers folder (reveal + copy path), **downloads folder**
+  (custom path, saved for every jar), default search engine, about card.
+
+### Browser VPN — now a minimal quick panel
+The browser window keeps only: config picker, connect/disconnect,
+ping/speed/uptime. No config management, no clutter — full control lives in
+the launcher, exactly as requested.
+
+### Other changes
+- VPN configs moved to the data root (`vpn.json` at the installation root):
+  shared by every jar, managed from the launcher.
+- **Downloads**: every tab's downloads now land in the configured downloads
+  folder (was the webview's default); a toast confirms each completed file.
+- `list_instances()` reads `instances.json` once per scan instead of once per
+  file (launcher refresh is faster with many jars).
+- New tests: settings round-trip + launcher sections render + quick-panel
+  minimality (21 unit tests total, 3 E2E).
+- Clippy: 0 warnings both platforms.
+
+---
+
+## v3.6.0 — VPN, but working everywhere
+
+3.5 shipped the VPN engine; 3.6 was the bugfix round that made it work in
+every flow, plus persistence and repo hygiene.
+
+### Fixed (found in code review)
+- **The VPN page was IPC-dead when opened as a tab** — its commands weren't
+  in the tab-message whitelist, so Connect/Disconnect silently no-oped. All
+  VPN commands now route correctly from tabs.
+- **Tabs never picked up the proxy on connect** — the rebuild signal only
+  fired on disconnect. Every state transition now rebuilds tabs so webviews
+  get (or drop) the SOCKS5 routing exactly when the tunnel changes.
+- **Configs were lost on restart** — persisted to `vpn.json` per profile.
+- **The connect probe leaked a temporary inbound** and measured a different
+  path than the browser uses; it now probes through the real inbound port.
+- **Stats could underflow** (u64 wrap) after a counter reset mid-reconnect —
+  speed math is saturating now.
+- **The VPN tab died on rebuild** — internal pages lost their identity when
+  tabs were recreated; preserved now.
+- Dead code removed; clippy at 0 warnings on both platforms.
+
+### Quality
+- 22 tests green (19 unit + 3 E2E: full SOCKS5 chain, VLESS roundtrip,
+  WireGuard two-peer handshake + data).
+- Repo tidy: build junk accidentally committed to git (mingw .deb
+  toolchains, dist_deb, a 277 MB sysroot) untracked and gitignored.
+- `AI_PROMPT.md` rewritten as the full project hand-off: history,
+  VPN architecture map, hard-won rules, the release protocol.
+
+---
+
+## v3.5.0 — Built-in VPN
+
+The headline release: a **userspace VPN inside the browser**.
+
+- **Engines**: WireGuard (boringtun + smoltcp), Trojan and VLESS over TLS
+  (rustls), SOCKS5 chaining. VMess parses but its dialer says "not
+  supported yet".
+- **How it routes**: a local SOCKS5 inbound; when a tunnel is up, tab
+  webviews are rebuilt with `with_proxy_config(Socks5)` — only JarBrowser's
+  windows go through the tunnel, the rest of the system stays direct.
+- **VPN tab**: status card, ping/speed/uptime/traffic stats (1 Hz updates),
+  paste-a-config, saved-config list.
+- Entry points: launcher header button, newtab shortcut, browser toolbar.
+- 3 end-to-end tests: SOCKS5 chain roundtrip, VLESS roundtrip with a local
+  server, WireGuard two-peer handshake + data.
+
+---
+
+## v3.4.1 — CI + binary size
+
+- CI fixed: `contents:write` permission + Debian-12 container for the .deb
+  (links against bookworm glibc; installs on Debian 12+, Ubuntu 24, Mint…).
+- Release profile: lto/strip/opt=s — the Windows binary went 4.8 MB → 1.5 MB.
+- Race-safe tab handling (tab-close vs IPC), clippy-clean.
+
+---
+
+## v3.4.0 — UX round
+
+- "Add manually" flow fix, Ubuntu SIGABRT fix (WebKitGTK env workarounds +
+  graceful exits with crash.log).
+- Duplicate tab, Ctrl+Tab tab cycling, copy username from the vault.
+- UI polish: focus rings, hover lifts, launcher logo + banner.
+
+---
+
+## v3.3.1 — Vault + polish
+
+- Manual password entry in the vault (not just capture).
+- Pointer cursors on every control, real button tab controls, copy polish.
+- `AI_PROMPT.md` born — the hand-off document for the next AI.
+
+---
+
+## v3.3.0 — Cross-platform rewrite
+
+- One binary, two platforms: Windows (tao + wry on WebView2, DPAPI vault)
+  and Linux (tao + wry on WebKitGTK, AES-256-GCM vault).
+- Launcher + browser split roles; per-jar data dirs under `profiles/<name>`.
+- Icon restamping on Windows (each jar gets its color icon in the exe).
+
+---
+
+## v3.2.0 — Passwords
+
+- Chrome-style save bubble, autofill, reveal/copy/delete, never-save list.
+
+---
+
+## v3.1.0 — Tabs
+
+- Multi-tab windows, per-tab history, address bar + search, popups as tabs.
+
+---
+
+## v3.0.0 — The launcher
+
+- The cellar UI: jar cards, create/launch/rename/recolor/delete.
+
+---
+
+## v2.0.0 — Instances
+
+- The copy-self-with-marker mechanism (`JARBROWSER-INSTANCE-MARKER-v1`):
+  each browser is a copy of the same binary with its own identity.
+
+---
+
+## v1.0.0 — First browser
+
+- Basic wry window, navigation.
+
+---
+
+## v0.1.0-build.9 — Prototype
+
+- Proof of concept: can a Rust binary clone itself and detect the clone?
+  (Yes — that became JarBrowser.)

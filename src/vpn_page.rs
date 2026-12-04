@@ -1,18 +1,17 @@
-//! The VPN tab: connect / disconnect, saved configs, live stats.
-//! This is internal-page UI (light theme like the other internal pages).
+//! The browser's VPN quick panel: pick a config, connect, see live stats.
+//! Full management (add/delete configs, settings) lives in the LAUNCHER's
+//! VPN section — the browser page stays quiet by design.
 
 use crate as jbl;
 use crate::ui;
 use crate::vpn::VpnService;
 use std::sync::Arc;
 
-/// HTML for the VPN page. `vpn` gives the current status + saved configs.
 pub fn vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     let accent = crate::color_hex(app.color);
     let st = vpn.current().map(|h| h.status());
     let saved = vpn.configs();
 
-    // ---- status card ----
     let (state_label, dot) = match st.as_ref().map(|s| s.state.as_str()) {
         Some("connected") => ("Connected", "#22c55e"),
         Some("connecting") => ("Connecting…", "#f59e0b"),
@@ -28,58 +27,61 @@ pub fn vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     let up = crate::vpn::stats::uptime_h(stats.since_ms, now);
     let ping = crate::vpn::stats::ping_h(stats.ping_ms);
     let speed = crate::vpn::stats::speed_h(stats.speed);
-    let tx = crate::vpn::stats::bytes_h(stats.tx);
-    let rx = crate::vpn::stats::bytes_h(stats.rx);
 
-    // ---- saved config chips ----
-    let mut chips = String::new();
+    // config picker: one row per saved config, the active one highlighted
+    let mut rows = String::new();
     for (key, raw) in &saved {
         let label = key.split(':').next().unwrap_or("config");
         let hint = crate::vpn::parse_config(raw)
             .map(|c| format!("{} · {}:{}", c.kind_str(), c.server, c.port))
             .unwrap_or_default();
-        chips.push_str(&format!(
-            r#"<div class="cfg" data-name="{l}">
-  <div class="cfg-row">
-    <span class="cfg-name">{l}</span>
-    <span class="cfg-hint">{h}</span>
-    <span class="grow"></span>
-    <button class="btn small" data-cmd="vpnconnectsaved" data-name="{l}">Connect</button>
-    <button class="btn small ghost" data-cmd="vpndelete" data-name="{l}">×</button>
-  </div>
-</div>"#,
+        let on = st.as_ref().map(|s| s.name == label).unwrap_or(false);
+        rows.push_str(&format!(
+            r#"<button class="pick{on}" data-cmd="vpnconnectsaved" data-name="{l}">
+  <span class="p-dot{on}"></span>
+  <span class="p-name">{l}</span>
+  <span class="p-hint">{h}</span>
+  <span class="p-state">{s}</span>
+</button>"#,
+            on = if on { " on" } else { "" },
             l = ui::esc(label),
             h = ui::esc(&hint),
+            s = if on { "connected" } else { "" },
         ));
     }
-    if chips.is_empty() {
-        chips = r#"<div class="empty">No saved configs yet — paste one below.</div>"#.into();
+    if rows.is_empty() {
+        rows = r#"<div class="empty">No configs yet — add one from the launcher's VPN section.</div>"#.into();
     }
 
     let extra = r#"
-.vpn { max-width:760px; margin:0 auto; padding:34px 22px 60px; }
-.status { border:2px solid #dbe0ea; border-radius:16px; padding:20px 22px; background:#fff;
-  display:flex; align-items:center; gap:18px; box-shadow:0 6px 24px rgba(20,30,60,.06); }
-.status .dot { width:14px; height:14px; border-radius:50%; background:VARSTATE; }
-.status h2 { font-size:18px; margin:0; }
-.status .sub { color:var(--sub); font-size:.84rem; margin-top:2px; }
+.vpn { max-width:640px; margin:0 auto; padding:34px 22px 60px; }
+.vpn h1 { font-size:22px; margin:0 0 4px; }
+.sub { color:var(--sub); font-size:.85rem; margin:0 0 22px; }
+.status { border:2px solid #dbe0ea; border-radius:16px; padding:18px 20px; background:#fff;
+  display:flex; align-items:center; gap:16px; box-shadow:0 6px 24px rgba(20,30,60,.06); }
+.status .dot { width:13px; height:13px; border-radius:50%; background:VARSTATE; flex-shrink:0; }
+.status h2 { font-size:17px; margin:0; }
+.status .sub { color:var(--sub); font-size:.8rem; margin-top:2px; }
 .status .grow { flex:1; }
-.statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px;
-  margin:18px 0 6px; }
+.btn.disc { background:#fff; border:2px solid #e3e8f0; color:#b3423a; }
+.btn.disc:hover { border-color:#b3423a; }
+.statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px; margin:16px 0 4px; }
 .stat { border:1px solid #e3e8f0; border-radius:12px; padding:12px 14px; background:#fafbfd; }
-.stat .k { color:var(--sub); font-size:.72rem; text-transform:uppercase; letter-spacing:.06em; }
+.stat .k { color:var(--sub); font-size:.7rem; text-transform:uppercase; letter-spacing:.06em; }
 .stat .v { font-size:15px; font-weight:640; margin-top:3px; }
 .err { color:#dc2626; font-size:.84rem; margin-top:10px; }
-.sect { margin-top:26px; }
-.sect h3 { font-size:14px; color:#47536b; margin:0 0 10px; }
-textarea { width:100%; height:110px; font:inherit; font-size:13px; padding:12px 14px;
-  border:2px solid #dbe0ea; border-radius:12px; outline:none; resize:vertical; }
-textarea:focus { border-color:var(--jb); }
-.row { display:flex; gap:10px; margin-top:10px; align-items:center; }
-.cfg { border:1px solid #e3e8f0; border-radius:12px; padding:10px 14px; margin-bottom:8px; background:#fff; }
-.cfg-row { display:flex; align-items:center; gap:10px; }
-.cfg-name { font-weight:640; font-size:13.5px; }
-.cfg-hint { color:var(--sub); font-size:.78rem; }
+.sect { margin-top:24px; }
+.sect h3 { font-size:13.5px; color:#47536b; margin:0 0 10px; }
+.pick { display:flex; align-items:center; gap:11px; width:100%; text-align:left; font:inherit;
+  padding:12px 15px; margin-bottom:8px; background:#fff; border:1.5px solid #e3e8f0; border-radius:13px;
+  cursor:pointer; transition:border-color .13s, transform .1s; }
+.pick:hover { border-color:var(--jb); transform:translateY(-1px); }
+.pick.on { border-color:#1f4633; background:#f2faf5; }
+.p-dot { width:9px; height:9px; border-radius:50%; background:#cfd6e2; flex-shrink:0; }
+.p-dot.on { background:#22c55e; }
+.p-name { font-weight:640; font-size:13.5px; }
+.p-hint { color:var(--sub); font-size:.78rem; }
+.p-state { margin-left:auto; color:#22c55e; font-size:.76rem; font-weight:660; }
 .grow { flex:1; }
 .empty { color:var(--sub); font-size:.86rem; padding:10px 2px; }
 .note { color:#97a1b2; font-size:.78rem; margin-top:14px; line-height:1.5; }
@@ -91,11 +93,8 @@ textarea:focus { border-color:var(--jb); }
 
     format!(
         r#"{shell}<div class="vpn">
-  <h1 style="font-size:24px;margin:0 0 4px;">VPN</h1>
-  <p class="sub" style="color:var(--sub);margin:0 0 22px;">
-    Route this jar's browsing through a tunnel — WireGuard, VLESS, Trojan, VMess or SOCKS5.
-    Only JarBrowser windows use it; the rest of your system stays direct.
-  </p>
+  <h1>VPN</h1>
+  <p class="sub">Quick connect — this jar's windows only. Manage configs in the launcher.</p>
 
   <div class="status">
     <span class="dot"></span>
@@ -104,7 +103,7 @@ textarea:focus { border-color:var(--jb); }
       <div class="sub">{name}{sep}{kind}</div>
     </div>
     <span class="grow"></span>
-    <button class="btn" data-cmd="vpndisconnect" id="disc">Disconnect</button>
+    <button class="btn disc" data-cmd="vpndisconnect" id="disc">Disconnect</button>
   </div>
   {err_html}
 
@@ -112,26 +111,15 @@ textarea:focus { border-color:var(--jb); }
     <div class="stat"><div class="k">Ping</div><div class="v" id="v-ping">{ping}</div></div>
     <div class="stat"><div class="k">Speed</div><div class="v" id="v-speed">{speed}</div></div>
     <div class="stat"><div class="k">Uptime</div><div class="v" id="v-up">{up}</div></div>
-    <div class="stat"><div class="k">Sent</div><div class="v" id="v-tx">{tx}</div></div>
-    <div class="stat"><div class="k">Received</div><div class="v" id="v-rx">{rx}</div></div>
   </div>
 
   <div class="sect">
-    <h3>Add a config</h3>
-    <textarea id="raw" placeholder="Paste a WireGuard .conf, or a vless:// trojan:// vmess:// socks5:// link…"></textarea>
-    <div class="row">
-      <button class="btn save" data-cmd="vpnconnect" id="go">Connect &amp; save</button>
-      <span class="hint" style="color:var(--sub);font-size:.8rem;">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp) · socks5://</span>
-    </div>
+    <h3>Configs</h3>
+    {rows}
   </div>
 
-  <div class="sect">
-    <h3>Saved configs</h3>
-    {chips}
-  </div>
-
-  <p class="note">The tunnel runs inside JarBrowser (userspace) — no admin rights, no system
-  VPN. Traffic of <b>this browser's windows only</b> is routed; disconnect to go direct again.</p>
+  <p class="note">The tunnel runs inside JarBrowser (userspace, no admin rights). Only this
+  browser's traffic is routed; the rest of your system stays direct.</p>
 </div>
 <script>
 {ident}
@@ -150,8 +138,6 @@ JarBrowser.bind(document);
       }};
       set('v-ping', st.stats.ping_ms ? st.stats.ping_ms + ' ms' : '—');
       set('v-speed', f(st.stats.speed) + '/s');
-      set('v-tx', f(st.stats.tx));
-      set('v-rx', f(st.stats.rx));
       var s = st.stats.since_ms ? Math.floor((Date.now() - st.stats.since_ms) / 1000) : 0;
       set('v-up', s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'
         : s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's');
@@ -169,9 +155,7 @@ JarBrowser.bind(document);
         ping = ping,
         speed = speed,
         up = up,
-        tx = tx,
-        rx = rx,
-        chips = chips,
+        rows = rows,
         ident = ui::identity_js(app),
     )
 }

@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
 | 3.5.0 | **Built-in VPN**: WireGuard (boringtun+smoltcp), Trojan/VLESS over TLS (rustls), SOCKS5; local SOCKS5 inbound routes every tab's webview; VPN tab with ping/speed/uptime/traffic stats; launcher/newtab/chrome buttons (Ctrl+P); 3 E2E tests |
+| 3.7.0 | **Launcher sections**: Jars/VPN/Settings nav; full VPN manager in the launcher (configs, auto-connect); browser VPN → minimal quick panel; Settings section (browsers folder, downloads folder, engine); downloads routed + toast; marker-safety + focus-refresh fixes for the "new jar missing" bug; shared root vpn.json; history.md born |
 | 3.6.0 | **VPN bugfix round**: tab-IPC whitelist (the VPN page was dead when opened as a tab!), VpnChanged on connect (tabs now actually get the proxy), per-profile `vpn.json` persistence, probe through the real inbound, saturating stats, VPN tab survives rebuilds, dead code removed |
 
 Every version above is a tag on GitHub with its own release. `git log` is the
@@ -59,8 +60,12 @@ src/lib.rs    — engine: App state, instances (create/rename/recolor/delete),
 src/ui.rs     — ALL pages as HTML strings: launcher, chrome, newtab, vault,
                 settings, sitedata, USER_JS (IPC bridge, bind(), toasts,
                 autofill, savePrompt) + vpn_dump_page (test hook).
-src/vpn_page.rs — the VPN tab page (status card, stats grid, config
-                paste/save/list, VpnUI.push live updates).
+src/vpn_page.rs — the BROWSER's minimal VPN quick panel (pick + connect
+                + stats only; management lives in the launcher).
+src/launcher_vpn.rs — the LAUNCHER's full VPN manager (add/delete configs,
+                auto-connect toggle, live stats — dark cellar theme).
+src/launcher_settings.rs — the launcher's Settings section (browsers folder,
+                downloads folder, search engine, about).
 src/vpn/       — the VPN engine:
      config.rs   parsers: WireGuard ini, vless://, trojan://, vmess://, socks5://
      inbound.rs local SOCKS5 server + CountingStream wrappers (tx/rx accounting)
@@ -96,6 +101,28 @@ calls `rebuild_all_tabs()` so each webview is recreated WITH
 `with_proxy_config(Socks5)` — on disconnect, rebuilt without. The webview
 proxy attach point is `VPN_SOCKS` thread-local + `new_tab()`.
 
+## Launcher architecture (3.7+)
+
+The launcher window has THREE sections, switched by the nav (Jars / VPN /
+Settings), rendered into the SAME webview:
+
+- The jars section is static in `launcher_page()`.
+- VPN and Settings sections are **lazily injected**: the nav sends
+  `secload {page}` → `chrome_msg` renders `launcher_vpn_page()` /
+  `launcher_settings_page()` and swaps the `#sec-vpn` / `#sec-settings`
+  div's innerHTML, then re-runs `identity_js` + `JarBrowser.bind()`.
+  `refresh_launcher_vpn()` re-renders the VPN section in place on every
+  connect/disconnect/tick (so the status card stays live).
+- The browser's VPN page is deliberately MINIMAL (config picker + connect +
+  stats) — all management lives in the launcher. Don't move management into
+  the browser page.
+- VPN configs live at the data ROOT (`root/vpn.json`), shared by every jar;
+  `Settings` (launcher-wide) live at `root/settings.json` (downloads dir,
+  auto-connect, browser folder info). Per-jar config.json keeps engine etc.
+- Downloads: `new_tab()` sets `with_download_started_handler` (redirects the
+  file into the configured downloads dir) and `with_download_completed_handler`
+  (fires `DownloadDone` → toast on the owning window's chrome).
+
 ## Hard rules (learned the hard way)
 
 1. **No emoji in pages.** Use inline SVG icons — `icon(name, size)` in ui.rs.
@@ -125,7 +152,14 @@ proxy attach point is `VPN_SOCKS` thread-local + `new_tab()`.
 9. `render_internal()` clears `tab.url` — any rebuild-by-URL logic must
    special-case internal pages by title (see `rebuild_all_tabs` keeping VPN
    tabs as `jarb:vpn`).
-10. Tests: `cargo test` must stay green on BOTH platforms (19 unit + 3 E2E
+10. **Windows `swap_icon` can drop the family marker**: resource updates
+    write at file offsets — strip the marker first, and append it back ONLY
+    after `EndUpdateResourceW` succeeds (commit-or-discard). An exe without
+    the marker silently disappears from the launcher list.
+11. The launcher refreshes its jar list **on window focus** — keep that path
+    working; users create jars outside the app (manual copies) more than
+    you'd think.
+12. Tests: `cargo test` must stay green on BOTH platforms (21 unit + 3 E2E
     today). `JARB_DUMP_PAGES=<dir> cargo test --lib dump` renders every
     internal page to HTML for browser-based UI testing (open with
     agent-browser + a `window.ipc.postMessage` stub init-script, click the
@@ -154,9 +188,14 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
    `jarbrowser_X.Y.Z-1_amd64.deb`. Then polish the release with
    `scripts/release_vXXX.py` (edit: title + notes + upload screenshots).
    Notes MUST list: what's new, what's fixed, quality (tests/clippy/CI).
-6. Copy the two artifacts to `/home/z/my-project/download/` and keep them
+6. **Update `history.md` in the same commit**: one entry per release, under
+   `## vX.Y.Z — title`, listing everything done in that release (features,
+   fixes, quality). Newest first. This is part of the user's standing
+   instructions: the file must be updated *exactly like AI_PROMPT.md* every
+   time — a release that doesn't appear in history.md is not done.
+7. Copy the two artifacts to `/home/z/my-project/download/` and keep them
    in sync with the release (delete stale-version files there).
-7. If a fix lands without a new tag, it doesn't exist to users — treat
+8. If a fix lands without a new tag, it doesn't exist to users — treat
    every user-visible change as a version bump.
 
 ## Build & run

@@ -14,6 +14,8 @@
 pub mod names;
 pub mod ui;
 pub mod vpn;
+pub mod launcher_settings;
+pub mod launcher_vpn;
 pub mod vpn_page;
 
 use std::fs;
@@ -57,6 +59,58 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- global settings
+
+/// Launcher-wide settings stored at <root>/settings.json — shared by every
+/// jar of this installation (each jar's *engine* stays per-profile).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+pub struct Settings {
+    /// folder where jars live (display + reveal; the exe dir of this launcher)
+    #[serde(default)]
+    pub browsers_dir: String,
+    /// where the webviews save downloads ("" = the OS default Downloads dir)
+    #[serde(default)]
+    pub downloads_dir: String,
+    /// connect the last-used VPN config automatically when a jar starts
+    #[serde(default)]
+    pub vpn_auto_connect: bool,
+}
+
+
+
+impl App {
+    /// the launcher's global settings (read from root/settings.json)
+    pub fn settings(&self) -> Settings {
+        read_json(&self.root.join("settings.json")).unwrap_or_default()
+    }
+
+    pub fn settings_save(&self, s: &Settings) {
+        let _ = write_json_atomic(&self.root.join("settings.json"), s);
+    }
+
+    /// effective downloads dir: the setting if set, else the OS default
+    pub fn downloads_dir(&self) -> std::path::PathBuf {
+        let s = self.settings();
+        if !s.downloads_dir.trim().is_empty() {
+            let p = std::path::PathBuf::from(s.downloads_dir.trim());
+            let _ = fs::create_dir_all(&p);
+            return p;
+        }
+        default_downloads_dir()
+    }
+}
+
+/// OS default downloads dir (~/Downloads, created on first use).
+pub fn default_downloads_dir() -> std::path::PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let d = home.join("Downloads");
+    let _ = fs::create_dir_all(&d);
+    d
 }
 
 // ---------------------------------------------------------------- config
@@ -367,6 +421,9 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
         data_dir: app.profile.clone(),
         created: 0,
     });
+    // one registry read for the whole scan (was per-entry: n re-reads of
+    // instances.json per launcher refresh)
+    let reg = app.registry();
     if let Ok(rd) = fs::read_dir(&app.exe_dir) {
         for e in rd.flatten() {
             let path = e.path();
@@ -385,7 +442,6 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
             if stem.eq_ignore_ascii_case(&app.name) {
                 continue; // self already listed
             }
-            let reg = app.registry();
             let created = reg
                 .get(&stem)
                 .and_then(|v| v.get("created"))
@@ -773,10 +829,25 @@ fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()
 }
 
 fn has_marker(path: &Path) -> bool {
-    match fs::read(path) {
-        Ok(d) => d.len() >= MARKER.len() && &d[d.len() - MARKER.len()..] == MARKER,
-        Err(_) => false,
+    use std::io::Read;
+    use std::io::Seek;
+    // tail read: only the last MARKER.len() bytes (the exe is ~3 MB)
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let len = match f.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => return false,
+    };
+    if len < MARKER.len() as u64 {
+        return false;
     }
+    if f.seek(std::io::SeekFrom::End(-(MARKER.len() as i64))).is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; MARKER.len()];
+    f.read_exact(&mut buf).is_ok() && buf == MARKER
 }
 
 fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
@@ -796,6 +867,67 @@ fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        use std::fs;
+        let tmp = std::env::temp_dir().join(format!("jbl_{}", tag));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("JARBROWSER_HOME", &tmp);
+        tmp
+    }
+
+    #[test]
+    fn settings_roundtrip_and_defaults() {
+        let dir = temp_root("settings-test");
+        let app = App::init(dir.join("JarBrowser.exe"));
+        assert_eq!(app.root, dir); // JARBROWSER_HOME honored
+        // defaults on first run
+        let s = app.settings();
+        assert!(!s.vpn_auto_connect);
+        assert!(s.downloads_dir.is_empty());
+        // save + reload
+        let mut s2 = s.clone();
+        s2.vpn_auto_connect = true;
+        s2.downloads_dir = dir.join("dl").to_string_lossy().to_string();
+        app.settings_save(&s2);
+        let s3 = app.settings();
+        assert!(s3.vpn_auto_connect);
+        assert!(s3.downloads_dir.ends_with("dl"));
+        // effective downloads dir honors the setting
+        assert_eq!(app.downloads_dir(), std::path::PathBuf::from(&s3.downloads_dir));
+        // and without a setting it falls back to the OS default (exists)
+        let mut s4 = s3.clone();
+        s4.downloads_dir = String::new();
+        app.settings_save(&s4);
+        assert!(app.downloads_dir().exists());
+    }
+
+    #[test]
+    fn launcher_sections_render() {
+        let dir = temp_root("sections-test");
+        let launcher = App::init(dir.join("JarBrowser.exe"));
+        let jar = App::init(dir.join("Zephyr42.exe"));
+        // nav present in the launcher page + the section hosts exist
+        let html = ui::launcher_page(&launcher);
+        assert!(html.contains("data-sec=\"vpn\""), "nav VPN missing");
+        assert!(html.contains("data-sec=\"settings\""), "nav Settings missing");
+        assert!(html.contains("id=\"sec-vpn\""));
+        // VPN section renders with an empty service
+        let vpn = std::sync::Arc::new(crate::vpn::VpnService::new());
+        let vhtml = crate::launcher_vpn::launcher_vpn_page(&launcher, &vpn);
+        assert!(vhtml.contains("Add a config"));
+        assert!(vhtml.contains("Auto-connect"));
+        // Settings section renders with paths + engine chips
+        let she = crate::launcher_settings::launcher_settings_page(&launcher);
+        assert!(she.contains("Browsers folder"));
+        assert!(she.contains("Downloads folder"));
+        assert!(she.contains("Search engine"));
+        // browser quick panel renders (minimal: no Add-a-config!)
+        let q = crate::vpn_page::vpn_page(&jar, &vpn);
+        assert!(q.contains("Quick connect"));
+        assert!(!q.contains("Add a config"));
+    }
 
     #[test]
     fn host_extraction() {
