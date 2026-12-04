@@ -435,6 +435,8 @@ fn main() {
 
     // ---- VPN: one service per process, shared by all windows ----
     let vpn = Arc::new(jbl::vpn::VpnService::new());
+    // per-profile vpn.json: each jar remembers its own VPN configs
+    vpn.use_data_dir(app.profile.clone());
     let vpn_rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -455,18 +457,32 @@ fn main() {
     let proxy = event_loop.create_proxy();
     init_proxy(&proxy);
 
-    // poll thread: push VpnTick every second while a tunnel exists
+    // poll thread: push VpnTick every second while a tunnel exists, and
+    // fire VpnChanged on the connecting -> connected transition so every
+    // browser tab is rebuilt WITH the proxy (the disconnect path fires it
+    // directly from the IPC handler).
     {
         let proxy2 = proxy.clone();
         let vpn2 = vpn.clone();
         std::thread::Builder::new()
             .name("jarb-vpn-poll".into())
-            .spawn(move || loop {
-                if let Some(h) = vpn2.current() {
-                    let _ = proxy2.send_event(UserEvent::VpnTick);
-                    let _ = h.status();
+            .spawn(move || {
+                let mut last_state = String::new();
+                loop {
+                    if let Some(h) = vpn2.current() {
+                        let st = h.status();
+                        let _ = proxy2.send_event(UserEvent::VpnTick);
+                        if st.state != last_state {
+                            // off->connecting->connected (or error): the window
+                            // layer needs to know for status + proxy rebuild
+                            let _ = proxy2.send_event(UserEvent::VpnChanged);
+                            last_state = st.state.clone();
+                        }
+                    } else if !last_state.is_empty() {
+                        last_state.clear();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1000));
             })
             .expect("vpn poll thread");
     }
@@ -1235,7 +1251,10 @@ fn tab_msg(
         }
         "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
         | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwduser" | "pwdreveal" | "pwddel"
-        | "pwdsave2" => {
+        | "pwdsave2"
+        // the VPN page lives in a tab: its commands arrive via TabMsg and must
+        // re-dispatch through chrome_msg like the other internal pages
+        | "vpn" | "vpnopen" | "vpnconnect" | "vpndisconnect" | "vpndelete" | "vpnconnectsaved" => {
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {

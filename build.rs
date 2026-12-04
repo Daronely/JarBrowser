@@ -18,8 +18,8 @@ fn main() {
             res.set("ProductName", "JarBrowser");
             res.set("OriginalFilename", "JarBrowser.exe");
             res.set("LegalCopyright", "");
-            res.set("FileVersion", "3.5.0.0");
-            res.set("ProductVersion", "3.5.0.0");
+            res.set("FileVersion", "3.6.0.0");
+            res.set("ProductVersion", "3.6.0.0");
             if let Err(e) = res.compile() {
                 println!("cargo:warning=resource compile failed: {}", e);
             }

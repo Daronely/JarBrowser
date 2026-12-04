@@ -60,13 +60,45 @@ impl TunnelHandle {
 /// Everything the app keeps alive between calls.
 pub struct VpnService {
     handle: Mutex<Option<Arc<TunnelHandle>>>,
-    /// saved configs: name -> raw text
+    /// saved configs: fingerprint key -> raw text
     saved: Mutex<Vec<(String, String)>>,
+    /// vpn.json path in the app's data dir (configs persist across restarts)
+    store: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl VpnService {
     pub fn new() -> Self {
-        Self { handle: Mutex::new(None), saved: Mutex::new(Vec::new()) }
+        Self {
+            handle: Mutex::new(None),
+            saved: Mutex::new(Vec::new()),
+            store: Mutex::new(None),
+        }
+    }
+
+    /// Point the service at a data dir; loads vpn.json if present.
+    /// Called once from main() with the app's data root.
+    pub fn use_data_dir(&self, dir: std::path::PathBuf) {
+        let path = dir.join("vpn.json");
+        *self.store.lock().unwrap() = Some(path.clone());
+        if let Ok(txt) = std::fs::read_to_string(&path) {
+            if let Ok(list) = serde_json::from_str::<Vec<(String, String)>>(&txt) {
+                *self.saved.lock().unwrap() = list;
+            }
+        }
+    }
+
+    fn persist(&self) {
+        let path = match self.store.lock().unwrap().clone() {
+            Some(p) => p,
+            None => return,
+        };
+        let list = self.saved.lock().unwrap().clone();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&list) {
+            let _ = std::fs::write(&path, json);
+        }
     }
 
     pub fn current(&self) -> Option<Arc<TunnelHandle>> {
@@ -77,27 +109,29 @@ impl VpnService {
         self.saved.lock().unwrap().clone()
     }
 
-    /// Save a parsed config (dedupe by name+server+port).
+    /// Save a parsed config (dedupe by fingerprint; persists to vpn.json).
     pub fn save_config(&self, raw: &str) -> Result<Config, String> {
         let cfg = parse_config(raw)?;
-        let mut s = self.saved.lock().unwrap();
         let key = format!("{}:{}:{}", cfg.name, cfg.server, cfg.port);
-        let existing = s.iter().any(|(k, _)| {
+        {
+            let mut s = self.saved.lock().unwrap();
             // same fingerprint: keep the newer text
-            k.split(':').nth(3).map(|_| false).unwrap_or(false) || *k == key
-        });
-        let _ = existing;
-        s.retain(|(k, _)| *k != key);
-        s.push((key, raw.to_string()));
+            s.retain(|(k, _)| *k != key);
+            s.push((key, raw.to_string()));
+        }
+        self.persist();
         Ok(cfg)
     }
 
     pub fn delete_config(&self, name: &str) {
-        let mut s = self.saved.lock().unwrap();
-        // entries are keyed `name:server:port`; delete any whose name part matches
-        s.retain(|(k, _)| {
-            k.split(':').next().map(|n| n != name).unwrap_or(true)
-        });
+        {
+            let mut s = self.saved.lock().unwrap();
+            // entries are keyed `name:server:port`; delete any whose name part matches
+            s.retain(|(k, _)| {
+                k.split(':').next().map(|n| n != name).unwrap_or(true)
+            });
+        }
+        self.persist();
     }
 
     /// Connect: parse, start inbound, probe, flip state. Runs the heavy work
@@ -138,10 +172,10 @@ impl VpnService {
                         *h2.inbound_port.lock().unwrap() = inbound.port;
                         let stats = inbound.stats();
 
-                        // probe: latency + a small fetch through the tunnel
-                        let t0 = std::time::Instant::now();
-                        let ok = probe(&cfg).await;
-                        let _ms = t0.elapsed().as_millis() as u64;
+                        // probe THROUGH the real inbound (same port the webviews
+                        // will use) — one roundtrip proves the whole chain:
+                        // socks5 handshake + outbound dial + server reply.
+                        let ok = probe(&cfg, inbound.port).await;
                         if ok.is_none() {
                             h2.state.store(S_ERROR, Ordering::Relaxed);
                             *h2.error.lock().unwrap() =
@@ -167,7 +201,12 @@ impl VpnService {
                                 }
                                 let rx = st2.rx.load(Ordering::Relaxed);
                                 let tx = st2.tx.load(Ordering::Relaxed);
-                                st2.speed.store((rx - last_rx) + (tx - last_tx), Ordering::Relaxed);
+                                // saturating: a counter reset (reconnect) must
+                                // not underflow into a u64 wrap-around
+                                st2.speed.store(
+                                    rx.saturating_sub(last_rx) + tx.saturating_sub(last_tx),
+                                    Ordering::Relaxed,
+                                );
                                 last_rx = rx;
                                 last_tx = tx;
                             }
@@ -214,18 +253,15 @@ impl Default for VpnService {
 /// Probe the tunnel end-to-end: run one SOCKS5 roundtrip through a TEMP
 /// inbound bound on another port, measure rtt and throughput. Returns
 /// (ping_ms, bytes_per_sec) or None when the handshake failed.
-async fn probe(cfg: &Config) -> Option<(u64, u64)> {
+/// Probe the tunnel end-to-end through the REAL inbound port: one SOCKS5
+/// CONNECT roundtrip against the config's own server (it is up if the config
+/// is real). Returns (rtt_ms, est_bytes_per_sec) or None when it failed.
+async fn probe(cfg: &Config, inbound_port: u16) -> Option<(u64, u64)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    // temporary inbound on an ephemeral port purely for the probe
-    let rt = tokio::runtime::Handle::current();
-    let probe_in = Inbound::start_on(&rt, 0, cfg.clone()).await.ok()?;
-    let port = probe_in.port;
-
-    // ping: a socks handshake to the target and back
     let t0 = std::time::Instant::now();
-    let mut s = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    let mut s = TcpStream::connect(("127.0.0.1", inbound_port)).await.ok()?;
     s.write_all(&[5, 1, 0]).await.ok()?;
     let mut r = [0u8; 2];
     s.read_exact(&mut r).await.ok()?;
@@ -246,16 +282,15 @@ async fn probe(cfg: &Config) -> Option<(u64, u64)> {
     }
     let rtt = t0.elapsed().as_millis() as u64;
 
-    // throughput: send 32 KB through and read it echo... there is no echo
-    // unless the remote echoes; use the connect rtt + a timing sample of
-    // writing 64KB to estimate
+    // throughput estimate: write 16 KB through the same connection and time
+    // the roundtrip of whatever the server sends back (many servers close on
+    // garbage; the write itself still measures the tunnel's data path)
     let payload = [0x42u8; 16 * 1024];
     let t1 = std::time::Instant::now();
     let _ = s.write_all(&payload).await;
-    let _ = s.read(&mut [0u8; 64]).await; // whatever comes back
+    let _ = s.read(&mut [0u8; 64]).await;
     let dt = t1.elapsed().as_millis().max(1) as u64;
 
-    probe_in.stop();
     Some((rtt, (16 * 1024 * 2 * 1000) / dt))
 }
 

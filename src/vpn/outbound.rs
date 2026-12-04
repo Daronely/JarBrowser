@@ -6,7 +6,6 @@
 //! WireGuard engine.
 
 use crate::vpn::config::{Config, ConfigKind, TlsConf};
-use std::io;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
@@ -289,10 +288,3 @@ fn uuid_bytes(u: &str) -> [u8; 16] {
     out
 }
 
-/// Extra helper: resolve a WG endpoint string (domain or ip:port).
-pub fn resolve_endpoint(s: &str) -> io::Result<std::net::SocketAddr> {
-    s.to_socket_addrs()
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "endpoint resolve failed"))?
-        .next()
-        .ok_or(io::Error::new(io::ErrorKind::NotFound, "no endpoint"))
-}
