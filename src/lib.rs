@@ -175,6 +175,7 @@ pub struct InstanceInfo {
 // ---------------------------------------------------------------- app (I/O)
 
 /// All disk I/O for one exe's identity. Constructed from the exe path.
+#[derive(Clone)]
 pub struct App {
     pub exe_path: PathBuf,
     pub exe_dir: PathBuf,
@@ -458,6 +459,33 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
+}
+
+/// A cheap fingerprint of the jar shelf (names + colors + mtime of the exe
+/// dir), so the launcher only reloads when something actually changed —
+/// focusing an unchanged window must NOT wipe the DOM (first-click-eaten
+/// bug) for nothing.
+pub fn shelf_signature(app: &App) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    for i in list_instances(app) {
+        i.name.hash(&mut h);
+        i.color.hash(&mut h);
+        i.created.hash(&mut h);
+    }
+    if let Ok(rd) = fs::read_dir(&app.exe_dir) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                if let Ok(t) = m.modified() {
+                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                        d.as_secs().hash(&mut h);
+                    }
+                }
+            }
+        }
+    }
+    h.finish()
 }
 
 /// Create a new browser exe next to the launcher. Returns its InstanceInfo.
@@ -906,6 +934,27 @@ mod tests {
         s4.downloads_dir = String::new();
         app.settings_save(&s4);
         assert!(app.downloads_dir().exists());
+    }
+
+
+    #[test]
+    fn shelf_signature_changes_on_new_jar() {
+        // the focus-reload guard: signature must change only when the shelf
+        // actually changes, and must be stable across calls otherwise
+        let dir = temp_root("shelf-sig-test");
+        let mk = |name: &str| {
+            let p = dir.join(name);
+            fs::write(&p, MARKER).unwrap();
+            p
+        };
+        mk("JarBrowser");
+        let app = App::init(dir.join("JarBrowser"));
+        let s1 = shelf_signature(&app);
+        let s2 = shelf_signature(&app);
+        assert_eq!(s1, s2, "stable with no changes");
+        let _ = create_instance(&app, Some("Mint9"), Some(3)).unwrap();
+        let s3 = shelf_signature(&app);
+        assert_ne!(s1, s3, "must change after a new jar");
     }
 
     #[test]

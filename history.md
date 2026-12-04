@@ -6,6 +6,44 @@
 
 ---
 
+## v3.9.1 — The bug hunt: click-storms, eaten clicks, and Chrome habits
+
+**This one is entirely user-reported bugs, plus small kindnesses.**
+
+### The create storm (three jars from one click)
+- `create` now seals the jar on a **background thread** — the UI thread
+  never freezes, so the button never looks dead.
+- A `CREATING` atomic on the Rust side + a busy-lock in JS dedup *every*
+  path: rapid double-clicks, Enter-hammering, or a click that lands right
+  after a reload create exactly **one** jar.
+- The busy button (with spinner) stays busy until the jar actually exists,
+  not for a hardcoded 4 seconds; a `create-done` event clears it. The new
+  jar lands with a pulse-highlight on its card.
+
+### The eaten first click (why you pressed things twice)
+- Focusing the launcher used to reload the whole page — and a reload
+  mid-click swallows that click (classic WebView2). The launcher now keeps
+  a `shelf_signature` fingerprint of the jar shelf and reloads **only when
+  the shelf actually changed**; alt-tab in and out re-renders nothing.
+- Internal pages (passwords / settings) and the VPN dock now take keyboard
+  focus the moment they open — the first click after opening them lands
+  where you aimed.
+
+### Chrome muscle memory (new niceties)
+- **Middle-click closes a tab** (autoscroll default swallowed).
+- `Esc` in the omnibox restores the active tab's URL instead of leaving
+  your half-typed text behind.
+- Double-click in the omnibox selects the whole field.
+- Toolbar buttons respond to Enter/Space with a visible focus ring
+  (`:focus-visible`) — keyboard users are first-class now.
+
+### Tests
+- New `shelf_signature_changes_on_new_jar` unit test; 22 green, clippy 0.
+- E2E (headless browser): middle-click→closetab, storm→exactly one
+  `create`, busy cleared by `create-done`, Esc restore, Enter-on-button.
+
+---
+
 ## v3.9.0 — The polish release: dark shell, docked VPN, ghosts begone
 
 **The UI grows up, and the process learns to die properly.** Three user

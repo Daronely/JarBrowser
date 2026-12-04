@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
 | 3.5.0 | **Built-in VPN**: WireGuard (boringtun+smoltcp), Trojan/VLESS over TLS (rustls), SOCKS5; local SOCKS5 inbound routes every tab's webview; VPN tab with ping/speed/uptime/traffic stats; launcher/newtab/chrome buttons (Ctrl+P); 3 E2E tests |
+| 3.9.1 | **The bug hunt**: background-thread create + dedup (no more triple jars), shelf-signature focus guard (no more eaten clicks), middle-click/Esc/Enter niceties |
 | 3.9.0 | **The polish release**: browser chrome dark redesign + real SVG toolbar icons; VPN as bottom dock (no tab); hard-exit kills ghost WebView processes; new 3D jar icons; README contact + dock story |
 | 3.8.0 | **The marketing release**: README quadrilingual (EN/FA/ZH/RU) with per-language logos + hero banner; 60-second tour with real screenshots; Zenodo paper linked as the project's philosophy; vibe-code invitation; release-notes "feel-good" rule added here |
 | 3.7.0 | **Launcher sections**: Jars/VPN/Settings nav; full VPN manager in the launcher (configs, auto-connect); browser VPN → minimal quick panel; Settings section (browsers folder, downloads folder, engine); downloads routed + toast; marker-safety + focus-refresh fixes for the "new jar missing" bug; shared root vpn.json; history.md born |
@@ -147,6 +148,17 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v3.9.1
+
+- **`create` runs on a background thread** with a `CREATING` atomic as a
+  hard dedup — never move exe copy + icon rewrite back onto the UI thread
+  (that froze the UI and caused the three-jars-from-one-click storm).
+- **Never `load_html` the launcher on every `Focused(true)`** — compare
+  `jbl::shelf_signature(&app)` against `w.shelf_sig` first. A reload
+  mid-click eats the click (WebView2 "press twice" class of bug).
+- **Freshly shown surfaces take focus on open**: `render_internal` and the
+  VPN dock call `.focus()` — first click must land.
 
 ## New invariants since v3.9.0
 

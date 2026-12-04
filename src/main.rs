@@ -58,7 +58,7 @@ GetAvailableCoreWebView2BrowserVersionStringWithOptions:
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use jarbrowser_lib as jbl;
@@ -79,6 +79,10 @@ mod win_icon;
 
 /// Height of the chrome (tab strip + toolbar) strip, logical px.
 const CHROME_H: f64 = 96.0;
+
+/// True while a jar is being sealed on the background thread; further
+/// create requests bounce until it finishes (dedup, storm-proof).
+static CREATING: AtomicBool = AtomicBool::new(false);
 
 /// One tab of a browser window: a child webview + last known url/title.
 struct Tab {
@@ -106,6 +110,8 @@ struct Win {
     vpn_dock_was_open: bool,
     /// deferred dock toggle request (needs the shared WebContext)
     pending_dock: Option<bool>,
+    /// last-seen jar-shelf fingerprint; focus only reloads when it changes
+    shelf_sig: u64,
 }
 
 impl Win {
@@ -335,6 +341,9 @@ impl Win {
             .with_navigation_handler(|uri| !uri.starts_with("http"));
         match b.build_as_child(&self.window) {
             Ok(wv) => {
+                // the dock owns focus on open: its first click must land
+                // (pick-a-config chips), not vanish into focus negotiation
+                let _ = wv.focus();
                 self.vpn_dock = Some(wv);
                 self.vpn_dock_was_open = true;
                 self.relayout();
@@ -383,6 +392,11 @@ impl Win {
                     app_identity(app)
                 ),
             );
+            // the freshly-rendered page must own keyboard focus, else the
+            // first click after opening it lands nowhere (the classic
+            // "press it twice" WebView2 behavior when the hosting webview
+            // was never focused)
+            let _ = tab.wv.focus();
         }
         self.sync_tabs();
     }
@@ -418,6 +432,11 @@ enum UserEvent {
     OpenVpn,
     /// a tab finished a download (hwnd, file name, ok)
     DownloadDone(u64, String, bool),
+    /// jar creation finished on the background thread (name, color); the
+    /// launcher UI reloads and celebrates the new jar
+    CreateDone(String, usize),
+    /// jar creation failed on the background thread (error text)
+    CreateFailed(String),
 }
 
 thread_local! {
@@ -705,6 +724,41 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::CreateDone(name, color)) => {
+                // jar sealed on the background thread: refresh the shelf and
+                // celebrate the new jar (pulse highlight + launch shortcut)
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        reload_launcher(&app, w);
+                        // tell the fresh page the seal is done (clears any
+                        // busy button after reloads) + pulse the new card
+                        eval(&w.chrome, "document.dispatchEvent(new Event('create-done'));");
+                        let jname = serde_json::to_string(&name).unwrap_or_default();
+                        let _ = color;
+                        eval(
+                            &w.chrome,
+                            &format!(
+                                "(function(){{var c=document.querySelector('[data-name='+{jname}+']'); if(c){{c.classList.add('fresh'); setTimeout(function(){{c.classList.remove('fresh');}},6000);}}}})();",
+                                jname = jname
+                            ),
+                        );
+                        toast(
+                            &w.chrome,
+                            &format!("Jar \u{201c}{}\u{201d} is ready — double-click it to launch", name),
+                            true,
+                        );
+                        break;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::CreateFailed(err)) => {
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        toast(&w.chrome, &err, false);
+                        break;
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::Launch(name)) => {
                 let exe = jbl::exe_file(&app.exe_dir, &name);
                 if exe.exists() {
@@ -815,11 +869,18 @@ fn main() {
                 }
             }
             Event::WindowEvent { event: WindowEvent::Focused(f), window_id, .. } if f => {
-                // a focused launcher re-reads the folder: jars created while we
-                // were in the background (or by hand) appear without a restart
+                // a focused launcher re-reads the folder — BUT only when the
+                // shelf actually changed (diff on disk). Reloading on every
+                // focus used to eat the first click after alt-tab: the
+                // load_html wiped the DOM mid-click (classic WebView2
+                // "must click twice" bug).
                 if let Some(w) = wins.get_mut(&window_id) {
                     if w.is_launcher {
-                        reload_launcher(&app, w);
+                        let sig = jbl::shelf_signature(&app);
+                        if sig != w.shelf_sig {
+                            w.shelf_sig = sig;
+                            reload_launcher(&app, w);
+                        }
                     } else if let Some(t) = w.tabs.get(w.active) {
                         let _ = t.wv.focus();
                     }
@@ -879,6 +940,7 @@ fn open_launcher(
             vpn_dock: None,
             vpn_dock_was_open: false,
             pending_dock: None,
+            shelf_sig: 0,
         },
     );
 }
@@ -933,6 +995,7 @@ fn open_browser(
         vpn_dock: None,
         vpn_dock_was_open: false,
         pending_dock: None,
+        shelf_sig: jbl::shelf_signature(app),
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -957,15 +1020,35 @@ fn chrome_msg(
 
     match cmd {
         // ---- launcher actions ----
-        "create" => match jbl::create_instance(app, None, None) {
-            Ok(inst) => {
-                // stamp the new exe with its jar-color icon
-                let _ = icon_swapper(&inst.exe_path, inst.color);
-                reload_launcher(app, w);
-                toast(&w.chrome, &format!("Jar \u{201c}{}\u{201d} is ready — double-click it to launch", inst.name), true);
+        // Create runs on a BACKGROUND thread: copying a ~3 MB exe and
+        // (on Windows) rewriting its icon resources can take seconds, and
+        // a frozen UI made users click again — creating three jars at once.
+        // Dedup: while one creation is in flight, further requests bounce.
+        "create" => {
+            if CREATING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // already sealing one — ignore (JS also blocks, this is the
+                // hard guarantee for reload-lost clicks)
+                return;
             }
-            Err(e) => toast(&w.chrome, &e, false),
-        },
+            let app2 = app.clone();
+            std::thread::spawn(move || {
+                let done = match jbl::create_instance(&app2, None, None) {
+                    Ok(inst) => {
+                        // stamp the new exe with its jar-color icon
+                        let _ = icon_swapper(&inst.exe_path, inst.color);
+                        Some((inst.name, inst.color))
+                    }
+                    Err(e) => {
+                        let _ = current_proxy().send_event(UserEvent::CreateFailed(e));
+                        None
+                    }
+                };
+                if let Some((name, color)) = done {
+                    let _ = current_proxy().send_event(UserEvent::CreateDone(name, color));
+                }
+                CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
         "launch" => {
             let name = str_of("name");
             let _ = proxy.send_event(UserEvent::Launch(name.to_string()));
@@ -1480,6 +1563,7 @@ fn reload_launcher(app: &jbl::App, w: &mut Win) {
     if !w.is_launcher {
         return;
     }
+    w.shelf_sig = jbl::shelf_signature(app);
     let html = ui::launcher_page(app);
     let _ = w.chrome.load_html(&html);
     eval(

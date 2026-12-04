@@ -338,6 +338,12 @@ header .grow { flex:1; }
 .card .halo { position:absolute; top:-70px; right:-80px; width:230px; height:230px; border-radius:50%;
   background:radial-gradient(closest-side, VARC5, transparent); opacity:.6; transition:opacity .2s; }
 .card:hover .halo { opacity:.95; }
+/* freshly-sealed jar: celebrate it */
+.card.fresh { animation:freshjar 2.4s ease-out 1; border-color:var(--VARC); }
+.card.fresh .glyph { animation:freshpop .6s cubic-bezier(.2,1.6,.4,1) 1; }
+@keyframes freshjar { 0%,100% { box-shadow:0 0 0 0 var(--VARC); }
+  18% { box-shadow:0 0 0 3px var(--VARC), 0 18px 44px -18px rgba(0,0,0,.75); } }
+@keyframes freshpop { 0% { transform:scale(1);} 40% { transform:scale(1.18) rotate(-4deg);} 100% { transform:scale(1);} }
 .card .row1 { display:flex; align-items:center; gap:15px; position:relative; }
 .card .glyph { width:56px; height:56px; border-radius:17px; flex-shrink:0; display:flex; align-items:center;
   justify-content:center; background:linear-gradient(150deg, VARC8, #10151f);
@@ -424,6 +430,13 @@ header .grow { flex:1; }
 .secl-spin { display:flex; justify-content:center; margin:60px 0 14px; }
 .secl-spin svg { color:VARACC; animation:jbrotate 1.1s linear infinite; }
 @keyframes jbrotate { to { transform:rotate(360deg); } }
+/* spinner icon inside the busy create button */
+.ic.jbspin { animation:jbrotate 1.1s linear infinite; }
+/* keyboard focus ring: visible where it matters (a11y) */
+:focus-visible { outline:2px solid VARACC; outline-offset:2px; border-radius:8px; }
+#q:focus, #panel input:focus { outline:none; }
+/* no accidental middle-click autoscroll inside the app chrome */
+#tabs, #bar { overflow-anchor:none; }
 /* inline SVG icon sizing */
 svg.ic { vertical-align:-2px; flex-shrink:0; }
 .card .badge svg { color:#7c8899; }
@@ -691,16 +704,23 @@ panel.addEventListener('keydown', function (e) {{
 }});
 
 // ---------------- create busy-state ----------------
+// Rust answers with a "create-done" toast; the busy state stays until then
+// (the 4s fallback only guards a lost answer, e.g. after a reload).
 document.addEventListener('click', function (e) {{
   var el = e.target.closest ? e.target.closest('[data-cmd="create"]') : null;
   if (el && !el.classList.contains('busy')) {{
     el.classList.add('busy');
     el.dataset.old = el.innerHTML;
-    el.innerHTML = '<svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg> sealing a fresh jar…';
+    el.innerHTML = '<svg class="ic jbspin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg> sealing a fresh jar…';
     setTimeout(function () {{
       if (document.body.contains(el)) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
-    }}, 4000);
+    }}, 30000);
   }}
+}});
+// a fresh jar lands: clear the busy state (the toast + pulse say the rest)
+document.addEventListener('create-done', function () {{
+  var el = document.querySelector('[data-cmd="create"].busy');
+  if (el) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
 }});
 </script></body></html>"#,
         page = page,
@@ -836,10 +856,38 @@ document.addEventListener('click', function (e) {{
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
   if (id==='jarbtn' || e.target.closest('#jarbtn')) {{ JarBrowser.send({{cmd:'home'}}); return; }}
 }});
+// middle-click on a tab closes it (Chrome muscle memory)
+document.addEventListener('mouseup', function (e) {{
+  if (e.button !== 1) return;
+  var tab = e.target.closest ? e.target.closest('.tab') : null;
+  if (tab) {{
+    e.preventDefault();
+    JarBrowser.send({{cmd:'closetab', idx:+tab.getAttribute('data-i')}});
+  }}
+}});
+// auxclick can still fire for middle clicks; swallow the default autoscroll
+document.addEventListener('auxclick', function (e) {{
+  if (e.button === 1) e.preventDefault();
+}});
 function go(){{ var v=el('url').value; if(v&&v.trim()) JarBrowser.send({{cmd:'navigate', v:v}}); el('url').blur(); }}
 el('url').addEventListener('keydown', function(e){{
   if (e.key==='Enter') go();
-  if (e.key==='Escape') el('url').blur();
+  if (e.key==='Escape') {{ // restore the real url of the active tab, blur
+    e.preventDefault();
+    if (TABS[ACTIVE]) el('url').value = TABS[ACTIVE].url || '';
+    el('url').blur();
+  }}
+}});
+// dblclick in the omnibox selects the whole thing (Chrome behavior)
+el('url').addEventListener('dblclick', function(){{ this.select(); }});
+// Enter/Space on any toolbar control triggers it (a11y)
+document.addEventListener('keydown', function(e){{
+  if (e.key!=='Enter' && e.key!==' ') return;
+  var b = e.target.closest ? e.target.closest('button') : null;
+  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='settings'||b.id==='newtab'||b.id==='jarbtn')) {{
+    if (e.key===' ') e.preventDefault();
+    b.click();
+  }}
 }});
 document.getElementById('tabs').addEventListener('contextmenu', function (e) {{
   var tab = e.target.closest ? e.target.closest('.tab') : null;
