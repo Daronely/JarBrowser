@@ -98,7 +98,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.1-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -215,7 +215,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.1-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 
@@ -288,7 +288,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.1-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -361,7 +361,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | ОС | Как |
 |---|---|
 | **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest) — положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.1-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня, ничего не ломается.
 
@@ -389,5 +389,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.9.0 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v3.9.1 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>
