@@ -13,6 +13,8 @@
 
 `Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
 
+📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
+
 **English** · [فارسی](#-فارسی) · [中文](#-中文) · [Русский](#-русский)
 
 </div>
@@ -40,8 +42,28 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 </td></tr>
 <tr><td width="440">
 
-**VPN, built in — userspace, no admin**<br/>
-<sub>WireGuard / VLESS / Trojan / SOCKS5 tunnels run *inside* the app; only JarBrowser windows route through them. The launcher is the control room: configs, auto-connect, live stats.</sub>
+**A real browser inside every jar**<br/>
+<sub>Tabs, omnibox (URL vs. search), Chrome-style password vault, dark native shell. The whole window is the jar.</sub>
+
+</td><td>
+
+<img src="docs/brands/shot-browser-full.png" width="440"/>
+
+</td></tr>
+<tr><td width="440">
+
+**VPN that behaves like an extension**<br/>
+<sub>The bolt in the toolbar (or `Ctrl+P`) docks a slim VPN panel at the bottom of the window — pick a config, connect, watch the live stats — and your page never loses its place. No tab, no clutter: closed, it occupies zero space.</sub>
+
+</td><td>
+
+<img src="docs/brands/shot-vpn-dock.png" width="440"/>
+
+</td></tr>
+<tr><td width="440">
+
+**The launcher's VPN control room**<br/>
+<sub>WireGuard / VLESS / Trojan / SOCKS5 tunnels run *inside* the app; only JarBrowser windows route through them. Configs, auto-connect, live stats.</sub>
 
 </td><td>
 
@@ -58,26 +80,17 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 <img src="docs/brands/shot-settings-launcher.png" width="440"/>
 
 </td></tr>
-<tr><td width="440">
-
-**A real browser inside every jar**<br/>
-<sub>Tabs, omnibox (URL vs. search), password vault with Chrome-style capture/autofill. Inside the jar it stays quiet: VPN is just pick-a-config-and-connect.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-newtab.png" width="440"/>
-
-</td></tr>
 </table>
 
 ## ✨ Highlights
 
 - 🫙 **Self-cloning browsers** — a new jar is the binary copying itself with a trailing marker; the marker is how jars recognize family. One exe → a whole shelf of isolated browsers.
 - 🔐 **Real isolation** — each jar: own profile, own cookie store, own vault (DPAPI on Windows / AES-256-GCM on Linux), own color icon stamped *into the exe*.
-- 🛰 **Userspace VPN** — WireGuard (boringtun + smoltcp), VLESS / Trojan over TLS (rustls), SOCKS5 chaining; a local SOCKS5 inbound routes only the browser's webviews. No TUN adapter, no admin, nothing system-wide.
+- 🛰 **Userspace VPN, docked like an extension** — WireGuard (boringtun + smoltcp), VLESS / Trojan over TLS (rustls), SOCKS5 chaining; a local SOCKS5 inbound routes only the browser's webviews. The panel docks at the bottom of the window (`Ctrl+P`), not a tab: close it and it takes no space at all. No TUN adapter, no admin, nothing system-wide.
 - 🔑 **Chrome-style password vault** — save bubble on login, autofill on revisit, per-site data pages.
 - ⬇️ **Downloads land where you chose** — one configured folder for every jar, completion toasts.
 - 🪶 **Tiny & static** — ~3 MB exe, ~1 MB deb. No installer; runs from any folder.
+- 🚪 **Closes when you close it** — no WebView ghost processes left in Task Manager; the last window shutting means the whole jar is gone from RAM.
 - 🧪 **Tested like it matters** — unit + E2E tests (WireGuard two-peer handshake, VLESS roundtrip, SOCKS5 chain) green in CI on both platforms.
 
 ## 📥 Install
@@ -85,7 +98,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.8.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -163,6 +176,8 @@ MIT — do whatever, no warranty.
 
 **یک فایل اجرایی. بی‌نهایت مرورگرِ ایزوله. وی‌پی‌ان داخلی. بدون نصب، بدون دسترسی ادمین.**
 
+📞 **+98 999 960 295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
+
 [English](#-english) · **فارسی** · [中文](#-中文) · [Русский](#-русский)
 
 </div>
@@ -180,17 +195,19 @@ MIT — do whatever, no warranty.
 | | |
 |---|---|
 | **لانچر — «سردابِ» شما** — همه‌ی شیشه‌ها روی قفسه، قابل جستجو، هر کدوم رنگ و آیکون خودش. دابل‌کلیک = اجرا. «شیشه‌ی جدید» یعنی باینری داره خودش رو کپی می‌کنه. | <img src="docs/brands/shot-launcher.png" width="440"/> |
-| **وی‌پی‌ان داخلی — در فضای کاربر، بدون ادمین** — تانل‌های WireGuard / VLESS / Trojan / SOCKS5 داخل خودِ برنامه اجرا می‌شن و فقط پنجره‌های جَربِرَوزِر ازشون رد می‌شن. لانچر اتاق کنترله: کانفیگ‌ها، اتصال خودکار، آمار زنده. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **یه مرورگرِ کامل داخل هر شیشه** — تب‌ها، نوار آدرس (آدرس یا جستجو)، خزانه‌ی پسورد به سبک کروم، شلِ تیره‌ی بومی. کل پنجره = کل شیشه. | <img src="docs/brands/shot-browser-full.png" width="440"/> |
+| **وی‌پی‌ان مثل یه اکستنشن** — آیکون صاعقه توی تولبار (یا `Ctrl+P`) یه پنل باریک پایینِ پنجره داک می‌کنه — کانفیگ رو انتخاب کن، وصل شو، آمار زنده رو ببین — و صفحه‌ت جاش رو گم نمی‌کنه. بدون تب، بدون شلوغی: بستیش صفر فضا می‌گیره. | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
+| **اتاق کنترلِ وی‌پی‌انِ لانچر** — تانل‌های WireGuard / VLESS / Trojan / SOCKS5 داخل خودِ برنامه اجرا می‌شن و فقط پنجره‌های جَربِرَوزِر ازشون رد می‌شن. کانفیگ‌ها، اتصال خودکار، آمار زنده. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
 | **تنظیماتِ واقعی** — پوشه‌ی مرورگرها، پوشه‌ی دانلودها، موتور جستجوی پیش‌فرض؛ مشترک بین همه‌ی شیشه‌های نصب. | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
-| **یه مرورگرِ کامل داخل هر شیشه** — تب‌ها، نوار آدرس (آدرس یا جستجو)، خزانه‌ی پسورد به سبک کروم با ثبت/تکمیل خودکار. داخل شیشه همه‌چیز آرومه: وی‌پی‌ان فقط «کانفیگ رو انتخاب کن و وصل شو». | <img src="docs/brands/shot-newtab.png" width="440"/> |
 
 ## ✨ چرا جذابه؟
 
 - 🫙 **مرورگرهای خودتکثیرشونده** — «شیشه‌ی جدید» یعنی باینری خودش رو با یه نشانگر (marker) کپی می‌کنه؛ همون نشانگر باعث می‌شه شیشه‌ها خانواده‌شون رو بشناسن. یک exe → یه قفسه کامل مرورگرهای ایزوله.
 - 🔐 **ایزوله‌ی واقعی** — هر شیشه: پروفایل خودش، کوکی‌های خودش، خزانه‌ی خودش (DPAPI در ویندوز / AES-256-GCM در لینوکس)، و آیکونِ رنگی خودش که مستقیم *توی exe* حک می‌شه.
-- 🛰 **وی‌پی‌ان فضای کاربر** — WireGuard (boringtun + smoltcp)، VLESS / Trojan روی TLS (rustls)، زنجیره‌ی SOCKS5؛ یه ورودی SOCKS5 محلی فقط ترافیک وب‌ویوهای مرورگر رو مسیریابی می‌کنه. بدون TUN، بدون ادمین، سیستم دست‌نخورده.
+- 🛰 **وی‌پی‌ان فضای کاربر، داک‌شده مثل اکستنشن** — WireGuard (boringtun + smoltcp)، VLESS / Trojan روی TLS (rustls)، زنجیره‌ی SOCKS5؛ یه ورودی SOCKS5 محلی فقط ترافیک وب‌ویوهای مرورگر رو مسیریابی می‌کنه. پنل پایینِ پنجره داک می‌شه (`Ctrl+P`)، نه یه تب: بستیش هیچ فضایی نمی‌گیره. بدون TUN، بدون ادمین، سیستم دست‌نخورده.
 - ⬇️ **دانلودها کجا می‌رن؟ جایی که خودت گفتی** — یه پوشه برای همه‌ی شیشه‌ها + اعلان پایان دانلود.
 - 🪶 **سبک و بدون نصب** — exe حدود ۳ مگابایت، deb حدود ۱ مگابایت؛ از هر پوشه‌ای اجرا می‌شه.
+- 🚪 **بستی یعنی بسته شد** — هیچ پروسه‌ی شبحِ WebView توی تسک‌منیجر نمی‌مونه؛ بسته‌شدن آخرین پنجره یعنی کل شیشه از رم پاک شد.
 - 🧪 **تست‌شده مثل اینکه مهمه** — تست‌های واحد + E2E (هندشیک دوطرفه‌ی WireGuard، رفت‌وبرگشت VLESS، زنجیره‌ی SOCKS5) توی CI هر دو پلتفرم سبزن.
 
 ## 📥 نصب
@@ -198,7 +215,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.8.0-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 
@@ -234,6 +251,8 @@ MIT — do whatever, no warranty.
 
 **一个程序。无限个隔离浏览器。内置用户态 VPN。免安装、免管理员权限。**
 
+📞 **+98 999 960 295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
+
 [English](#-english) · [فارسی](#-فارسی) · **中文** · [Русский](#-русский)
 
 </div>
@@ -249,17 +268,19 @@ MIT — do whatever, no warranty.
 | | |
 |---|---|
 | **启动器——你的「地窖」**：所有罐子陈列在架子上，可搜索，各自拥有配色与图标。双击启动。「新建罐子」就是二进制在复制自己。 | <img src="docs/brands/shot-launcher.png" width="440"/> |
-| **内置 VPN——用户态、免管理员**：WireGuard / VLESS / Trojan / SOCKS5 隧道在应用内部运行，只有 JarBrowser 的窗口走隧道。启动器就是控制室：配置、自动连接、实时统计。 | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **每个罐子里都是完整浏览器**：多标签、地址栏（网址或搜索）、Chrome 式密码库、原生深色外壳。整个窗口就是整个罐子。 | <img src="docs/brands/shot-browser-full.png" width="440"/> |
+| **像扩展一样的 VPN**：工具栏的闪电按钮（或 `Ctrl+P`）在窗口底部停靠一条纤细的 VPN 面板——选配置、连接、看实时统计——页面位置一动不动。不是标签页，零占位：关掉就消失。 | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
+| **启动器的 VPN 控制室**：WireGuard / VLESS / Trojan / SOCKS5 隧道在应用内部运行，只有 JarBrowser 的窗口走隧道。配置、自动连接、实时统计。 | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
 | **真正生效的设置**：浏览器文件夹、下载文件夹、默认搜索引擎——整个安装的所有罐子共享。 | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
-| **每个罐子里都是完整浏览器**：多标签、地址栏（网址或搜索）、Chrome 式密码库（自动捕获/填充）。罐子内部保持安静：VPN 只是选个配置然后连接。 | <img src="docs/brands/shot-newtab.png" width="440"/> |
 
 ## ✨ 亮点
 
 - 🫙 **自我复制的浏览器**——新建罐子即二进制自拷贝并附加家族标记；标记让罐子们认出彼此。一个 exe → 一整架子隔离浏览器。
 - 🔐 **真隔离**——每个罐子：独立 profile、独立 cookie、独立密码库（Windows 用 DPAPI / Linux 用 AES-256-GCM），还有直接烧进 exe 的彩色图标。
-- 🛰 **用户态 VPN**——WireGuard（boringtun + smoltcp）、VLESS / Trojan over TLS（rustls）、SOCKS5 链式；本地 SOCKS5 入站只路由浏览器自身的 webview。没有 TUN、没有管理员、系统不受影响。
+- 🛰 **用户态 VPN，扩展式停靠**——WireGuard（boringtun + smoltcp）、VLESS / Trojan over TLS（rustls）、SOCKS5 链式；本地 SOCKS5 入站只路由浏览器自身的 webview。面板停靠在窗口底部（`Ctrl+P`），不是标签页：关掉后不占任何空间。没有 TUN、没有管理员、系统不受影响。
 - ⬇️ **下载去你指定的地方**——全部罐子共用一个下载文件夹，完成时弹提示。
 - 🪶 **小巧免安装**——exe 约 3 MB，deb 约 1 MB，放哪都能跑。
+- 🚪 **关了就是关了**——任务管理器里不会残留 WebView 幽灵进程；最后一个窗口关掉，整个罐子就从内存里消失。
 - 🧪 **认真测试**——单元 + E2E（WireGuard 双端握手、VLESS 往返、SOCKS5 链）在双平台 CI 全绿。
 
 ## 📥 安装
@@ -267,7 +288,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.8.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -303,6 +324,8 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 
 **Один бинарник. Бесконечно изолированных браузеров. Встроенный VPN в user-space. Без установки и прав администратора.**
 
+📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки, welcome.
+
 [English](#-english) · [فارسی](#-فارسی) · [中文](#-中文) · **Русский**
 
 </div>
@@ -318,17 +341,19 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | | |
 |---|---|
 | **Лаунчер — ваш «погреб»**: все банки на полке, с поиском, у каждой свой цвет и иконка. Двойной клик — запуск. «Новая банка» — это бинарник копирует сам себя. | <img src="docs/brands/shot-launcher.png" width="440"/> |
-| **VPN встроен — user-space, без админа**: туннели WireGuard / VLESS / Trojan / SOCKS5 работают внутри приложения, через них идут только окна JarBrowser. Лаунчер — пульт управления: конфиги, автоподключение, живая статистика. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **Внутри каждой банки — полноценный браузер**: вкладки, адресная строка (URL или поиск), хранилище паролей в стиле Chrome, тёмный нативный шелл. Всё окно = вся банка. | <img src="docs/brands/shot-browser-full.png" width="440"/> |
+| **VPN как расширение**: болт на панели (или `Ctrl+P`) пристыковывает к низу окна тонкую VPN-панель — выбрал конфиг, подключился, смотри живую статистику — а страница остаётся на месте. Не вкладка, не мусор: закрыл — занимает ноль места. | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
+| **Пульт VPN в лаунчере**: туннели WireGuard / VLESS / Trojan / SOCKS5 работают внутри приложения, через них идут только окна JarBrowser. Конфиги, автоподключение, живая статистика. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
 | **Настройки, которые правда работают**: папка браузеров, папка загрузок, поисковик по умолчанию — общие для всех банок установки. | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
-| **Внутри каждой банки — полноценный браузер**: вкладки, адресная строка (URL или поиск), хранилище паролей в стиле Chrome с захватом/автозаполнением. В банке всё спокойно: VPN — это «выбрал конфиг и подключился». | <img src="docs/brands/shot-newtab.png" width="440"/> |
 
 ## ✨ Что цепляет
 
 - 🫙 **Самоклонирующиеся браузеры** — «новая банка» = бинарник копирует себя с маркером в конце; по маркеру банки узнают семью. Один exe → целая полка изолированных браузеров.
 - 🔐 **Настоящая изоляция** — у каждой банки: свой профиль, свои cookies, своё хранилище паролей (DPAPI на Windows / AES-256-GCM на Linux), свой цветной значок, вшитый прямо в exe.
-- 🛰 **VPN в user-space** — WireGuard (boringtun + smoltcp), VLESS / Trojan поверх TLS (rustls), цепочки SOCKS5; локальный SOCKS5-вход маршрутизирует только webview браузера. Без TUN-адаптера, без админа, система не затрагивается.
+- 🛰 **VPN в user-space, пристыкован как расширение** — WireGuard (boringtun + smoltcp), VLESS / Trojan поверх TLS (rustls), цепочки SOCKS5; локальный SOCKS5-вход маршрутизирует только webview браузера. Панель пристыковывается к низу окна (`Ctrl+P`), а не занимает вкладку: закрыли — ноль места. Без TUN-адаптера, без админа, система не затрагивается.
 - ⬇️ **Загрузки падают туда, куда вы сказали** — одна папка для всех банок + уведомления о завершении.
 - 🪶 **Крошечный, без установки** — exe ~3 МБ, deb ~1 МБ, запускается из любой папки.
+- 🚪 **Закрыл — закрылось** — фантомных WebView-процессов в диспетчере задач не остаётся; закрытие последнего окна выгружает банку из памяти целиком.
 - 🧪 **Тесты на серьёзках** — unit + E2E (двухсторонний WireGuard handshake, roundtrip VLESS, цепочка SOCKS5) зелёные в CI на обеих платформах.
 
 ## 📥 Установка
@@ -336,7 +361,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | ОС | Как |
 |---|---|
 | **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest) — положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.8.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.0-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня, ничего не ломается.
 
@@ -364,5 +389,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.8.0 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v3.9.0 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>

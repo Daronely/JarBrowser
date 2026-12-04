@@ -88,7 +88,7 @@ struct Tab {
 }
 
 /// A window: launcher (single webview, is_launcher=true) or browser
-/// (chrome webview + tab webviews).
+/// (chrome webview + tab webviews + an optional VPN dock at the bottom).
 struct Win {
     window: Window,
     /// launcher: the whole window. browser: the top chrome strip.
@@ -100,6 +100,12 @@ struct Win {
     is_launcher: bool,
     /// deferred new-tab request (needs the shared WebContext)
     pending_tab: Option<Option<String>>,
+    /// browser only: the VPN panel docked at the bottom (None = closed)
+    vpn_dock: Option<WebView>,
+    /// browser only: last dock open state (survives VpnChanged rebuilds)
+    vpn_dock_was_open: bool,
+    /// deferred dock toggle request (needs the shared WebContext)
+    pending_dock: Option<bool>,
 }
 
 impl Win {
@@ -116,14 +122,16 @@ impl Win {
             .map(|t| t.url.clone())
     }
 
+    /// content rect of tab webviews: below the chrome, above the VPN dock.
     fn content_rect(&self, w: f64, h: f64) -> Rect {
+        let dock = if self.vpn_dock.is_some() { jbl::vpn_page::DOCK_H } else { 0.0 };
         Rect {
             position: LogicalPosition::new(0.0, CHROME_H).into(),
-            size: LogicalSize::new(w, (h - CHROME_H).max(0.0)).into(),
+            size: LogicalSize::new(w, (h - CHROME_H - dock).max(0.0)).into(),
         }
     }
 
-    /// push the tab list into the chrome webview
+    /// tab list push + VPN bolt state sync (chrome shows dock open/closed)
     fn sync_tabs(&self) {
         let tabs: Vec<serde_json::Value> = self
             .tabs
@@ -142,6 +150,15 @@ impl Win {
                 serde_json::to_string(&tabs).unwrap_or_else(|_| "[]".into()),
                 self.active
             ),
+        );
+    }
+
+    /// reflect dock-open state into the toolbar bolt
+    fn sync_vpn_bolt(&self) {
+        let on = self.vpn_dock.is_some();
+        eval(
+            &self.chrome,
+            &format!("if(window.JarChrome)JarChrome.setVpn({});", if on { "true" } else { "false" }),
         );
     }
 
@@ -171,6 +188,12 @@ impl Win {
         let content = self.content_rect(w, h);
         for t in &self.tabs {
             let _ = t.wv.set_bounds(content);
+        }
+        if let Some(d) = &self.vpn_dock {
+            let _ = d.set_bounds(Rect {
+                position: LogicalPosition::new(0.0, (h - jbl::vpn_page::DOCK_H).max(0.0)).into(),
+                size: LogicalSize::new(w, jbl::vpn_page::DOCK_H.min(h)).into(),
+            });
         }
     }
 
@@ -256,14 +279,10 @@ impl Win {
 
         let tab_url = url.clone().unwrap_or_default();
         let title = match url.as_deref() {
-            Some("jarb:vpn") => "VPN".to_string(),
             Some(_) => String::new(),
             None => "New Tab".to_string(),
         };
         let b = match url {
-            Some(u) if u == "jarb:vpn" => {
-                b.with_html(jbl::vpn_page::vpn_page(app, &crate::vpn_ctx().0))
-            }
             Some(u) => b.with_url(&u),
             None => b.with_html(ui::newtab_page(app)),
         };
@@ -295,6 +314,47 @@ impl Win {
         self.tabs.push(Tab { wv, url: tab_url, title });
         self.active = self.tabs.len() - 1;
         self.show_active();
+    }
+
+    /// Create (or refresh) the VPN dock webview at the bottom of the window.
+    fn open_vpn_dock(&mut self, ctx: &mut WebContext, app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>) {
+        let (w, h) = self.last_size;
+        let rect = Rect {
+            position: LogicalPosition::new(0.0, (h - jbl::vpn_page::DOCK_H).max(0.0)).into(),
+            size: LogicalSize::new(w, jbl::vpn_page::DOCK_H.min(h)).into(),
+        };
+        let p = current_proxy();
+        let b = WebViewBuilder::new_with_web_context(ctx)
+            .with_bounds(rect)
+            .with_html(jbl::vpn_page::vpn_page(app, vpn))
+            .with_initialization_script(ui::USER_JS)
+            .with_ipc_handler(move |req: Request<String>| {
+                let _ = p.send_event(UserEvent::DockMsg(req.body().to_string()));
+            })
+            // the dock never navigates to the web
+            .with_navigation_handler(|uri| !uri.starts_with("http"));
+        match b.build_as_child(&self.window) {
+            Ok(wv) => {
+                self.vpn_dock = Some(wv);
+                self.vpn_dock_was_open = true;
+                self.relayout();
+                self.sync_vpn_bolt();
+            }
+            Err(e) => {
+                eprintln!("[jarbrowser] vpn dock failed: {}", e);
+                toast(&self.chrome, &format!("VPN panel failed: {}", e), false);
+            }
+        }
+    }
+
+    fn close_vpn_dock(&mut self) {
+        self.vpn_dock = None;
+        self.vpn_dock_was_open = false;
+        self.relayout();
+        self.sync_vpn_bolt();
+        if let Some(t) = self.tabs.get(self.active) {
+            let _ = t.wv.focus();
+        }
     }
 
     fn close_tab(&mut self, idx: usize) {
@@ -343,16 +403,18 @@ fn app_identity(app: &jbl::App) -> String {
 enum UserEvent {
     ChromeMsg(WindowId, String),
     TabMsg(u64, String),
+    /// VPN dock webview IPC (payload routed like chrome commands)
+    DockMsg(String),
     TabMeta(u64, String, String),
     /// launch a browser exe by name (from the launcher UI)
     Launch(String),
     /// a page requested a popup / new window -> new tab
     NewTab(String),
-    /// periodic VPN status push to the open VPN tab (from the poll thread)
+    /// periodic VPN status push to the open VPN dock (from the poll thread)
     VpnTick,
     /// VPN state changed (connected / disconnected) — windows may need rebuild
     VpnChanged,
-    /// open a browser window focused on the VPN page (from the launcher)
+    /// open a browser window focused on the VPN dock (from the launcher)
     OpenVpn,
     /// a tab finished a download (hwnd, file name, ok)
     DownloadDone(u64, String, bool),
@@ -560,6 +622,28 @@ fn main() {
                 w.new_tab(&mut ctx, &app, u);
             }
         }
+        // deferred VPN dock toggles (same constraint: need &mut WebContext)
+        let docks: Vec<(WindowId, bool)> = {
+            let mut t = Vec::new();
+            for (wid, w) in wins.iter_mut() {
+                if let Some(open) = w.pending_dock.take() {
+                    t.push((*wid, open));
+                }
+            }
+            t
+        };
+        for (wid, open) in docks {
+            if let Some(w) = wins.get_mut(&wid) {
+                if w.is_launcher {
+                    continue;
+                }
+                if open && w.vpn_dock.is_none() {
+                    w.open_vpn_dock(&mut ctx, &app, &vpn);
+                } else if !open {
+                    w.close_vpn_dock();
+                }
+            }
+        }
 
         match event {
             Event::UserEvent(UserEvent::ChromeMsg(wid, payload)) => {
@@ -605,6 +689,22 @@ fn main() {
                     .unwrap_or_default();
                 tab_msg(&mut wins, &app, hwnd, &payload, &tab_url);
             }
+            Event::UserEvent(UserEvent::DockMsg(payload)) => {
+                // the dock's commands are chrome-level commands (connect,
+                // disconnect, close...) — route through chrome_msg for the
+                // focused browser window
+                if let Some((wid, _)) = wins
+                    .iter()
+                    .find(|(_, w)| !w.is_launcher && w.vpn_dock.is_some())
+                    .map(|(k, _)| (*k, ()))
+                {
+                    if let Some(w) = wins.get_mut(&wid) {
+                        let (vpn, vpn_rt) = vpn_ctx();
+                        let proxy = current_proxy();
+                        chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::Launch(name)) => {
                 let exe = jbl::exe_file(&app.exe_dir, &name);
                 if exe.exists() {
@@ -641,8 +741,14 @@ fn main() {
             }
             Event::UserEvent(UserEvent::VpnChanged) => {
                 // rebuild every browser window's tabs so they pick up (or drop)
-                // the proxy; internal pages stay as-is
+                // the proxy; internal pages stay as-is. The dock survives and
+                // re-renders in place (it shows the state transition itself).
                 rebuild_all_tabs(&vpn, &mut ctx, &app, &mut wins);
+                for w in wins.values_mut() {
+                    if let Some(d) = &w.vpn_dock {
+                        let _ = d.load_html(&jbl::vpn_page::vpn_page(&app, &vpn));
+                    }
+                }
                 // and re-render the launcher's VPN section (status card flips)
                 for w in wins.values_mut() {
                     if w.is_launcher {
@@ -662,25 +768,31 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::OpenVpn) => {
-                // any open browser window -> load the VPN page there;
-                // the launcher alone -> open a browser window on it
-                // (the launcher's own VPN section is reached via the nav)
-                if wins.values().any(|w| !w.is_launcher) {
-                    for w in wins.values_mut() {
-                        if !w.is_launcher {
-                            w.render_internal(&app, jbl::vpn_page::vpn_page(&app, &vpn), "VPN");
-                            break;
+                // any open browser window -> open its VPN dock there; the
+                // launcher alone -> open a browser window with the dock up
+                if let Some((wid, _)) = wins
+                    .iter()
+                    .find(|(_, w)| !w.is_launcher)
+                    .map(|(k, _)| (*k, ()))
+                {
+                    let vpn2 = vpn.clone();
+                    if let Some(w) = wins.get_mut(&wid) {
+                        if w.vpn_dock.is_none() {
+                            w.open_vpn_dock(&mut ctx, &app, &vpn2);
                         }
                     }
                 } else {
-                    // no browser window: open one whose first tab is the VPN page
+                    // no browser window: open one whose VPN dock is up
                     set_vpn_socks(
                         current_vpn_proxy(&vpn).map(|p| match p {
                             ProxyConfig::Socks5(e) => (e.host, e.port),
                             _ => unreachable!(),
                         }),
                     );
-                    open_browser(_el, &mut ctx, &proxy, &app, &mut wins, Some("jarb:vpn".into()));
+                    open_browser(_el, &mut ctx, &proxy, &app, &mut wins, None);
+                    if let Some(w) = wins.values_mut().find(|w| !w.is_launcher) {
+                        w.open_vpn_dock(&mut ctx, &app, &vpn);
+                    }
                 }
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), window_id, .. } => {
@@ -691,7 +803,15 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => {
                 wins.remove(&window_id);
                 if wins.is_empty() {
-                    *control_flow = ControlFlow::Exit;
+                    // FULL exit: the user closed every window. WebView2 spawns
+                    // child processes (msedgewebview2.exe) that outlive the
+                    // event loop, keeping ghost copies in Task Manager eating
+                    // RAM. std::process::exit runs no destructors — nothing
+                    // graceful to save — and guarantees every thread stops.
+                    // On Linux the WebKit network/extension processes die
+                    // with us too (same process group), and the VPN tunnels
+                    // are torn down by the OS. 103 = user-visible clean exit.
+                    std::process::exit(103);
                 }
             }
             Event::WindowEvent { event: WindowEvent::Focused(f), window_id, .. } if f => {
@@ -756,6 +876,9 @@ fn open_launcher(
             scale,
             is_launcher: true,
             pending_tab: None,
+            vpn_dock: None,
+            vpn_dock_was_open: false,
+            pending_dock: None,
         },
     );
 }
@@ -807,6 +930,9 @@ fn open_browser(
         scale,
         is_launcher: false,
         pending_tab: None,
+        vpn_dock: None,
+        vpn_dock_was_open: false,
+        pending_dock: None,
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -958,7 +1084,7 @@ fn chrome_msg(
 
         // ---- VPN ----
         "vpnopen" => {
-            // open this jar's browser on the VPN internal page
+            // open this jar's browser on the VPN dock
             let _ = proxy.send_event(UserEvent::OpenVpn);
         }
         "vpn" => {
@@ -966,7 +1092,23 @@ fn chrome_msg(
                 // focus the launcher's VPN section
                 eval(&w.chrome, "document.getElementById('secnav')                 .querySelector('[data-sec=vpn]').click();");
             } else {
-                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                // toggle the browser's VPN dock (extension-style); the dock
+                // needs the shared WebContext -> defer to the event loop
+                let open = w.vpn_dock.is_some();
+                w.pending_dock = Some(!open);
+            }
+        }
+        "vpntoggle" => {
+            // the toolbar bolt / Ctrl+P: toggle the dock in this window
+            if !w.is_launcher {
+                let open = w.vpn_dock.is_some();
+                w.pending_dock = Some(!open);
+            }
+        }
+        "vpnclose" => {
+            // the dock's own Close button
+            if !w.is_launcher {
+                w.close_vpn_dock();
             }
         }
         "vpnconnect" => {
@@ -980,7 +1122,7 @@ fn chrome_msg(
                     if w.is_launcher {
                         refresh_launcher_vpn(app, vpn, w);
                     } else {
-                        w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                        refresh_dock(app, vpn, w);
                     }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
@@ -992,7 +1134,7 @@ fn chrome_msg(
             if w.is_launcher {
                 refresh_launcher_vpn(app, vpn, w);
             } else {
-                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                refresh_dock(app, vpn, w);
             }
         }
         "vpndelete" => {
@@ -1000,8 +1142,8 @@ fn chrome_msg(
             if w.is_launcher {
                 refresh_launcher_vpn(app, vpn, w);
             } else {
-                // the browser panel never deletes; keep it stable
-                w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                // the dock never deletes; keep it stable
+                refresh_dock(app, vpn, w);
             }
         }
         "vpnconnectsaved" => {
@@ -1021,7 +1163,7 @@ fn chrome_msg(
                     if w.is_launcher {
                         refresh_launcher_vpn(app, vpn, w);
                     } else {
-                        w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                        refresh_dock(app, vpn, w);
                     }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
@@ -1265,7 +1407,8 @@ fn current_vpn_proxy(vpn: &Arc<jbl::vpn::VpnService>) -> Option<ProxyConfig> {
     }))
 }
 
-/// Push a fresh status payload into every open VPN tab (any window).
+/// Push a fresh status payload into every open VPN surface: the launcher's
+/// section, and every browser window's VPN dock.
 fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) {
     let st = vpn
         .current()
@@ -1277,16 +1420,15 @@ fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) 
             // the launcher's VPN section (only when it has been opened)
             eval(&w.chrome, &push);
         }
-        for t in &w.tabs {
-            if t.url.is_empty() && t.title == "VPN" {
-                eval(&t.wv, &push);
-            }
+        if let Some(d) = &w.vpn_dock {
+            eval(d, &push);
         }
     }
 }
 
 /// Rebuild every browser tab so new webviews carry (or drop) the proxy.
-/// Old tabs are closed and reopened at their current URL.
+/// Old tabs are closed and reopened at their current URL; the VPN dock
+/// survives the rebuild (it never routes web traffic itself).
 fn rebuild_all_tabs(
     vpn: &Arc<jbl::vpn::VpnService>,
     ctx: &mut WebContext,
@@ -1307,6 +1449,10 @@ fn rebuild_all_tabs(
         for u in urls {
             w.new_tab(ctx, app, u);
         }
+        // keep the dock where it was (state already re-rendered by caller)
+        if let Some(d) = &w.vpn_dock {
+            let _ = d.set_visible(true);
+        }
     }
 }
 
@@ -1320,6 +1466,13 @@ fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut
     eval(&w.chrome, &js);
     eval(&w.chrome, &ui::identity_js(app));
     eval(&w.chrome, "if(window.JarBrowser)JarBrowser.bind(document);");
+}
+
+/// Re-render a browser window's VPN dock in place (after connect changes).
+fn refresh_dock(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
+    if let Some(d) = &w.vpn_dock {
+        let _ = d.load_html(&jbl::vpn_page::vpn_page(app, vpn));
+    }
 }
 
 fn reload_launcher(app: &jbl::App, w: &mut Win) {
@@ -1416,7 +1569,8 @@ fn tab_msg(
         | "pwdsave2"
         // the VPN page lives in a tab: its commands arrive via TabMsg and must
         // re-dispatch through chrome_msg like the other internal pages
-        | "vpn" | "vpnopen" | "vpnconnect" | "vpndisconnect" | "vpndelete" | "vpnconnectsaved" => {
+        | "vpn" | "vpntoggle" | "vpnclose" | "vpnopen" | "vpnconnect" | "vpndisconnect"
+        | "vpndelete" | "vpnconnectsaved" => {
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {

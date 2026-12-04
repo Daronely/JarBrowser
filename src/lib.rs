@@ -928,9 +928,10 @@ mod tests {
         assert!(she.contains("Browsers folder"));
         assert!(she.contains("Downloads folder"));
         assert!(she.contains("Search engine"));
-        // browser quick panel renders (minimal: no Add-a-config!)
+        // browser quick panel renders (dock-style: no Add-a-config!)
         let q = crate::vpn_page::vpn_page(&jar, &vpn);
-        assert!(q.contains("Quick connect"));
+        assert!(q.contains("Disconnect"));
+        assert!(q.contains("vpnclose"));
         assert!(!q.contains("Add a config"));
     }
 

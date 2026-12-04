@@ -102,7 +102,7 @@ input.dir::placeholder { color:#566070; }
 
   <div class="card">
     <h3>About</h3>
-    <div class="data">JarBrowser <b>3.8.0</b> · launcher + tabbed multi-profile browser + userspace VPN.<br/>
+    <div class="data">JarBrowser <b>3.9.0</b> · launcher + tabbed multi-profile browser + userspace VPN.<br/>
     Data root: <b>{root}</b> · {n} jar{npl} installed · passwords vault: {vault}.</div>
   </div>
 </div>

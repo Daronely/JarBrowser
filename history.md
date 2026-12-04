@@ -6,6 +6,48 @@
 
 ---
 
+## v3.9.0 — The polish release: dark shell, docked VPN, ghosts begone
+
+**The UI grows up, and the process learns to die properly.** Three user
+complaints, three fixes — plus a full coat of paint.
+
+### The browser gets a design system (dark, like the cellar)
+- Chrome strip rewritten in the launcher's dark theme: dark tabs with the
+  jar-color underline on the active one, real SVG icons for
+  back/forward/reload/settings (no more text glyphs), pill omnibox with
+  focus glow, and an `.on` state on the VPN bolt.
+- The launcher itself got deeper polish: accent-gradient primary button,
+  hover lift + halo bloom on cards, glyph tilt on hover, smoother
+  slide-over panel, spinner placeholders for lazy sections.
+
+### VPN: an extension, not a tab
+- The browser's VPN quick page is now a **slim dock at the bottom of the
+  window** (132px): toolbar bolt or `Ctrl+P` toggles it, page content
+  shrinks to make room, tabs are never touched. `vpnclose` button inside.
+- Launcher's VPN section stays the full control room; the two share
+  vpn.json.
+- Launcher VPN section now has section-loading spinner placeholders.
+
+### Bugs (user-reported)
+- **Ghost processes after closing** — closing the last window left
+  WebView2 child processes alive in Task Manager, eating RAM. The app now
+  exits hard (`process::exit`) when the last window closes, taking the
+  whole child tree with it. Closed means closed.
+- Launcher sections' lazy "Loading…" placeholders flashed visible on
+  first paint in some skins; hidden by default now.
+
+### Brand
+- New 3D glassy jar icons (16 colors + default): 16/32/48/256 entries
+  with liquid, shine, lid and an embossed browser window — regenerated
+  via Pillow pipeline (`scripts/new_icons.py`), verified per-size.
+- New screenshots across the board (dark chrome, dock, launcher, VPN
+  control room, settings, vault); fresh hero composites.
+- README: contact (phone + Telegram) in all four languages; the docked
+  VPN story with screenshots; "closes when you close it" bullet; new tour
+  images.
+
+---
+
 ## v3.8.0 — The marketing release: quadrilingual, beautiful, cited
 
 **The repo learns to present itself.** The heaviest presentation upgrade in
