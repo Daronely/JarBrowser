@@ -2,11 +2,12 @@
 
 <img src="docs/logo.png" width="160" alt="JarBrowser logo"/>
 
-# 🫙 JarBrowser 3.4
+# 🫙 JarBrowser 3.4.1
 
 **One exe = one browser.** A tiny, self-contained app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 
 [![Release](https://img.shields.io/github/v/release/Daronely/JarBrowser?color=FFB020&label=download)](../../releases/latest)
+[![CI](https://github.com/Daronely/JarBrowser/actions/workflows/build-release.yml/badge.svg)](../../actions/workflows/build-release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20·%20Linux-0078D4.svg)](#)
 
@@ -79,12 +80,24 @@ Move or copy any exe anywhere — a browser always reads its data from the fixed
 
 ## Build from source
 
+**Windows**
+
 ```bash
 cargo build --target x86_64-pc-windows-gnu --release   # or msvc
-cargo test                                            # core logic — runs on Linux CI too
+cargo test
 ```
 
-Rust 1.75+. The WebView2 loader DLL is embedded in the exe and extracted at runtime — the exe is fully standalone.
+**Debian 12 / Ubuntu 24+** (CI does exactly this in a bookworm container):
+
+```bash
+sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+cargo build --release
+cargo test
+```
+
+Every tag push runs the [build-release workflow](../../actions/workflows/build-release.yml): it builds the exe (MSVC) and the .deb (inside Debian 12) and attaches both to the release automatically.
+
+Rust 1.75+. On Windows the WebView2 loader DLL is embedded in the exe and extracted at runtime — the exe is fully standalone. On Linux the binary is built against Debian 12's glibc, so the .deb installs on Debian 12 and any newer distro.
 
 ## License
 
