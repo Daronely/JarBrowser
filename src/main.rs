@@ -796,7 +796,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
             let user = str_of("user");
             let pass = str_of("pass");
             if host.is_empty() || pass.is_empty() {
-                let _ = eval(&w.chrome, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
+                eval(&w.chrome, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
                 return;
             }
             let host = jbl::host_of(&format!("https://{}", host.trim_matches('/')));
@@ -816,7 +816,7 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
                     toast(&w.chrome, &format!("Saved login for {}", host), true);
                 }
                 Err(e) => {
-                    let _ = eval(&w.chrome, &format!(
+                    eval(&w.chrome, &format!(
                         "if(window.__jarbAF)__jarbAF.error({});",
                         jstr(&e)
                     ));
@@ -987,33 +987,42 @@ fn tab_msg(
                     jbl::Target::Url(u) => u,
                     jbl::Target::Search(q) => jbl::search_url(&app.engine(), &q),
                 };
-                let w = wins.get_mut(&wid).unwrap();
-                let tab = &mut w.tabs[idx];
-                let _ = tab.wv.load_url(&url);
-                tab.url = url;
-                w.sync_tabs();
+                if let Some(w) = wins.get_mut(&wid) {
+                    if let Some(tab) = w.tabs.get_mut(idx) {
+                        let _ = tab.wv.load_url(&url);
+                        tab.url = url;
+                    }
+                    w.sync_tabs();
+                }
             }
             return;
         }
         "engine" => {
             app.set_engine(str_of("engine"));
-            let w = wins.get_mut(&wid).unwrap();
-            let _ = w.tabs[idx].wv.load_html(&ui::newtab_page(app));
+            if let Some(w) = wins.get_mut(&wid) {
+                if let Some(tab) = w.tabs.get_mut(idx) {
+                    let _ = tab.wv.load_html(&ui::newtab_page(app));
+                }
+            }
             return;
         }
         "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
         | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwduser" | "pwdreveal" | "pwddel"
         | "pwdsave2" => {
-            let w = wins.get_mut(&wid).unwrap();
             let proxy = current_proxy();
-            chrome_msg(app, &proxy, w, payload);
+            if let Some(w) = wins.get_mut(&wid) {
+                chrome_msg(app, &proxy, w, payload);
+            }
             return;
         }
         _ => {}
     }
 
     // password capture pipeline
-    let w = wins.get_mut(&wid).unwrap();
+    let w = match wins.get_mut(&wid) {
+        Some(w) => w,
+        None => return,
+    };
     match cmd {
         "pwdcap" => {
             let user = str_of("user");
@@ -1233,7 +1242,6 @@ fn decrypt_pw(b64: &str) -> Result<String, String> {
 
 /// Linux: AES-256-GCM with a per-profile key file (0600) under the profile dir.
 /// Format: base64(nonce[12] || ciphertext || tag[16]).
-
 #[cfg(not(windows))]
 fn encrypt_pw(plain: &str) -> Result<String, String> {
     use aes_gcm::aead::{Aead, AeadCore, OsRng};

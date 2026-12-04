@@ -8,7 +8,7 @@
 //! - `settings_page`  — engine, clear cookies (all / per-site), never-save.
 //! - `sitedata_page`  — per-site cookies, sessions, visit stats.
 //! - `USER_JS`        — injected into every page: password capture bubble,
-//!                      autofill, paste feedback, toasts, IPC wiring.
+//!   autofill, paste feedback, toasts, IPC wiring.
 
 use crate as jbl;
 

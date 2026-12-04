@@ -1,0 +1,160 @@
+name: build-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Test (unit tests)
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package (append instance marker)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/jarbrowser.exe dist/JarBrowser.exe
+          $marker = [System.Text.Encoding]::UTF8.GetBytes("JARBROWSER-INSTANCE-MARKER-v1")
+          $fs = [System.IO.File]::Open("dist/JarBrowser.exe","Append")
+          $fs.Write($marker, 0, $marker.Length)
+          $fs.Close()
+          Get-Item dist/JarBrowser.exe | Select-Object Name,Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JarBrowser-windows
+          path: dist/JarBrowser.exe
+
+      - name: Attach to release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/JarBrowser.exe
+          fail_on_unmatched_files: true
+
+  linux-debian:
+    # Build INSIDE Debian 12 (bookworm) so the binary links against bookworm's
+    # glibc/WebKitGTK — the .deb then installs cleanly on Debian 12+ and any
+    # distro with equal-or-newer glibc (Ubuntu 24, Mint, etc.).
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm
+    steps:
+      - name: Install build deps
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils build-essential \
+            pkg-config libssl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev \
+            file
+          # newer rust via rustup (Debian 12 rustc is too old for the crate set)
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Test (unit tests)
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package .deb
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          R="dist_deb/jarbrowser_${V}"
+          mkdir -p "$R/DEBIAN" "$R/usr/bin" "$R/usr/share/applications" \
+                   "$R/usr/share/icons/hicolor/scalable/apps"
+          cp target/release/jarbrowser "$R/usr/bin/jarbrowser"
+          # append family marker so create_instance copies stay valid
+          printf 'JARBROWSER-INSTANCE-MARKER-v1' >> "$R/usr/bin/jarbrowser"
+
+          cat > "$R/usr/share/applications/jarbrowser.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=JarBrowser
+          GenericName=Multi-profile Browser
+          Comment=Launcher + tabbed multi-profile browser, each jar fully isolated
+          Exec=jarbrowser
+          Icon=jarbrowser
+          Terminal=false
+          Categories=Network;WebBrowser;
+          StartupWMClass=JarBrowser
+          EOF
+
+          cat > "$R/usr/share/icons/hicolor/scalable/apps/jarbrowser.svg" <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <defs>
+              <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#FFB020"/>
+                <stop offset="1" stop-color="#E08900"/>
+              </linearGradient>
+            </defs>
+            <rect x="6" y="14" width="52" height="40" rx="12" fill="url(#g)"/>
+            <rect x="6" y="14" width="52" height="40" rx="12" fill="none" stroke="#7A4E00" stroke-width="2" opacity=".5"/>
+            <path d="M24 14v-4a8 8 0 0 1 8-8 8 8 0 0 1 8 8v4" fill="none" stroke="#7A4E00" stroke-width="4" stroke-linecap="round" opacity=".8"/>
+            <circle cx="32" cy="34" r="9" fill="#fff" opacity=".92"/>
+            <circle cx="32" cy="34" r="3.4" fill="#7A4E00"/>
+            <rect x="22" y="48" width="20" height="4" rx="2" fill="#fff" opacity=".55"/>
+          </svg>
+          EOF
+
+          cat > "$R/DEBIAN/control" <<EOF
+          Package: jarbrowser
+          Version: ${V}
+          Section: web
+          Priority: optional
+          Architecture: amd64
+          Depends: libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-0, libgtk-3-0t64 | libgtk-3-0
+          Maintainer: Daronely <daronely@users.noreply.github.com>
+          Description: Launcher + tabbed multi-profile browser (each jar isolated)
+           JarBrowser copies its own binary into sibling executables — each with a
+           random name and jar color — and every one keeps its own cookies, sessions,
+           logins and passwords. Windows uses WebView2 + DPAPI; Linux uses WebKitGTK
+           and an AES-256-GCM vault at ~/.local/share/jarbrowser/vault.key.
+           Each created browser opens as a tabbed window.
+          EOF
+
+          cat > "$R/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          EOF
+          chmod 755 "$R/DEBIAN/postinst"
+
+          dpkg-deb --build --root-owner-group "$R" "dist_deb/jarbrowser_${V}-1_amd64.deb"
+          # sanity: binary must run --version-less but must at least link
+          file target/release/jarbrowser
+          dpkg-deb -I "dist_deb/jarbrowser_${V}-1_amd64.deb" | head -8
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JarBrowser-debian
+          path: dist_deb/*.deb
+
+      - name: Attach to release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist_deb/*.deb
+          fail_on_unmatched_files: true

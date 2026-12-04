@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "3.4.0"
+version = "3.4.1"
 edition = "2021"
 description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"
@@ -41,3 +41,6 @@ winresource = "0.1"
 [profile.release]
 panic = "abort"
 codegen-units = 1
+lto = true
+strip = true
+opt-level = "s"

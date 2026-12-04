@@ -168,7 +168,7 @@ impl App {
 
         let color = load_config(&exe_dir, &name)
             .map(|c| c.color % 16)
-            .unwrap_or_else(|| random_color());
+            .unwrap_or_else(random_color);
 
         // seed config on first run so colors stay stable
         if !config_path(&root, &name).exists() {
@@ -189,7 +189,7 @@ impl App {
             profile,
             wv2,
             color,
-            root_is_fallback: root_is_fallback,
+            root_is_fallback,
         }
     }
 
@@ -321,7 +321,7 @@ impl App {
             }
             None => v.push(SiteEntry { host, visits: 1, first: now(), last: now() }),
         }
-        v.sort_by(|a, b| b.last.cmp(&a.last));
+        v.sort_by_key(|a| std::cmp::Reverse(a.last));
         v.truncate(500);
         let _ = write_json_atomic(&self.profile.join("sites.json"), &v);
     }
@@ -398,7 +398,7 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
             });
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -765,7 +765,7 @@ fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
 fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
     let tmp = p.with_extension("tmp");
     let j = serde_json::to_string_pretty(v)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        .map_err(std::io::Error::other)?;
     fs::write(&tmp, j)?;
     fs::rename(&tmp, p)
 }
