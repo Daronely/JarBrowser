@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
 | 3.5.0 | **Built-in VPN**: WireGuard (boringtun+smoltcp), Trojan/VLESS over TLS (rustls), SOCKS5; local SOCKS5 inbound routes every tab's webview; VPN tab with ping/speed/uptime/traffic stats; launcher/newtab/chrome buttons (Ctrl+P); 3 E2E tests |
+| 3.8.0 | **The marketing release**: README quadrilingual (EN/FA/ZH/RU) with per-language logos + hero banner; 60-second tour with real screenshots; Zenodo paper linked as the project's philosophy; vibe-code invitation; release-notes "feel-good" rule added here |
 | 3.7.0 | **Launcher sections**: Jars/VPN/Settings nav; full VPN manager in the launcher (configs, auto-connect); browser VPN → minimal quick panel; Settings section (browsers folder, downloads folder, engine); downloads routed + toast; marker-safety + focus-refresh fixes for the "new jar missing" bug; shared root vpn.json; history.md born |
 | 3.6.0 | **VPN bugfix round**: tab-IPC whitelist (the VPN page was dead when opened as a tab!), VpnChanged on connect (tabs now actually get the proxy), per-profile `vpn.json` persistence, probe through the real inbound, saturating stats, VPN tab survives rebuilds, dead code removed |
 
@@ -122,6 +123,29 @@ Settings), rendered into the SAME webview:
 - Downloads: `new_tab()` sets `with_download_started_handler` (redirects the
   file into the configured downloads dir) and `with_download_completed_handler`
   (fires `DownloadDone` → toast on the owning window's chrome).
+
+## Release notes: make the downloader feel good (user's standing order)
+
+Every release is also a *marketing moment* — the notes are the first thing a
+user reads on the download page. Write them like the release matters,
+because it does:
+
+- Open with a one-line **headline** naming the release ("the launcher grows
+  up: Jars / VPN / Settings 🫙").
+- **Sell the outcome, not the code**: what can the user *now do* that they
+  couldn't before? Lead with that.
+- User-reported bugs get a **"you said it, we fixed it"** framing — the
+  reporter should feel heard.
+- Use the 60-second-tour style: bold verbs, concrete numbers (3 MB, 21
+  tests, 4 languages), zero jargon walls. Emoji section headers are the
+  house style (🐛 🏗 🧭 ⬇️ 🧪 📜).
+- Close with the quality bar (tests green on both platforms, clippy 0) and
+  a warm one-liner ("If a jar made you smile somewhere, star the repo").
+- The README is quadrilingual (EN/FA/ZH/RU) with language-specific logos —
+  keep that in sync when features change (screenshots live in
+  `docs/brands/`, regenerated via the dump+agent-browser pipeline).
+- Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
+  the project's philosophical identity.
 
 ## Hard rules (learned the hard way)
 

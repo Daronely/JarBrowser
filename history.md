@@ -6,6 +6,46 @@
 
 ---
 
+## v3.8.0 — The marketing release: quadrilingual, beautiful, cited
+
+**The repo learns to present itself.** The heaviest presentation upgrade in
+the project's history — JarBrowser now speaks four languages, looks like a
+product, and carries its own philosophy paper.
+
+### README, in four languages
+- **English · فارسی · 中文 · Русский** — every language a full hand-crafted
+  translation (not machine filler): 60-second tour, highlights, install,
+  privacy, build, paper, contribute.
+- Each language gets **its own logo** — `docs/brands/logo-{en,fa,zh,ru}.png`
+  (fa: جَربِرَوزِر in Vazirmatn; zh: 罐子浏览器 in Noto Sans SC) — plus a shared
+  hero banner with the six-jar shelf.
+- A real **60-second tour**: four annotated screenshots (launcher, VPN
+  manager, settings, newtab) in every language section.
+- **The paper is now part of the identity**: *The Jar Hypothesis: An
+  Exploration of Reality, Existence, and the Universe Within a Jar*
+  (Ghoddousi, A., 2026; DOI 10.5281/zenodo.24743692) opens every language
+  with the same hook — "you don't just read about a universe in a jar, you
+  download one." A DOI badge sits next to the CI badge.
+- **Vibe-code invitation** — a dedicated section telling newcomers (in their
+  own language) to come contribute: AI_PROMPT.md as the on-ramp, history.md
+  as the story, "even the wish itself is a contribution."
+
+### Release-notes rule (AI_PROMPT.md)
+New standing order recorded: release notes are a **marketing moment** —
+headline naming the release, outcomes before code, user-reported fixes
+framed as "you said it, we fixed it", the quality bar up front, warm
+close. Future releases keep the feel-good standard.
+
+### Brand assets
+- `docs/brands/`: 4 language logos, hero banner, 6 fresh hi-res
+  screenshots (1440px) of every major surface — all programmatically
+  verified (non-blank, real glyphs).
+
+### Housekeeping
+- Stale failed CI runs deleted (the repo's Actions history is clean now).
+
+---
+
 ## v3.7.0 — Launcher sections: Jars / VPN / Settings
 
 **The big launcher redesign + two reported bugs fixed.**

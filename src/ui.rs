@@ -560,8 +560,8 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div class="grid">{cards}</div>
   <div class="foot">double-click a jar to open it · data root <code>{root}</code></div>
   </div>
-  <div id="sec-vpn" class="secload" data-page="vpn">Loading the VPN section…</div>
-  <div id="sec-settings" class="secload" data-page="settings">Loading settings…</div>
+  <div id="sec-vpn" class="secload" data-page="vpn" style="display:none">Loading the VPN section…</div>
+  <div id="sec-settings" class="secload" data-page="settings" style="display:none">Loading settings…</div>
 </div>
 <div id="veil"></div>
 <aside id="panel" aria-hidden="true"></aside>"#,
