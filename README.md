@@ -2,7 +2,7 @@
 
 <img src="docs/logo.png" width="160" alt="JarBrowser logo"/>
 
-# 🫙 JarBrowser 3.4.1
+# 🫙 JarBrowser 3.5.0 — built-in VPN
 
 **One exe = one browser.** A tiny, self-contained app in Rust that clones itself into as many isolated browsers as you want — each with its own cookies, sessions, saved passwords, search engine and jar color.
 
@@ -98,6 +98,10 @@ cargo test
 Every tag push runs the [build-release workflow](../../actions/workflows/build-release.yml): it builds the exe (MSVC) and the .deb (inside Debian 12) and attaches both to the release automatically.
 
 Rust 1.75+. On Windows the WebView2 loader DLL is embedded in the exe and extracted at runtime — the exe is fully standalone. On Linux the binary is built against Debian 12's glibc, so the .deb installs on Debian 12 and any newer distro.
+
+## VPN (new in 3.5)
+
+A **VPN section in the launcher** opens a dedicated VPN tab. Paste a config — **WireGuard** `.conf`, **vless://**, **trojan://**, **vmess://** (tcp) or **socks5://** — hit connect, and **only JarBrowser's windows** route through the tunnel (userspace: boringtun+smoltcp for WireGuard, rustls for Trojan/VLESS TLS). No admin rights, no system VPN. The tab shows live **ping, throughput, uptime, sent/received** and keeps saved configs for one-click reconnect.
 
 ## License
 

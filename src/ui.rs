@@ -15,7 +15,7 @@ use crate as jbl;
 /// Embedded Inter (latin, variable 400–900).
 const FONT_B64: &str = include_str!("../assets/fonts/inter_latin.woff2.b64");
 
-fn esc(s: &str) -> String {
+pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -113,6 +113,7 @@ fn icon(name: &str, size: u32) -> String {
         "spinner" => r#"<path d="M12 3a9 9 0 1 0 9 9" stroke-linecap="round"/>"#,
         "browser" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/>"#,
         "shield" => r#"<path d="M12 3l8 3v6c0 4.4-3.4 8.3-8 9-4.6-.7-8-4.6-8-9V6l8-3z"/>"#,
+        "bolt" => r#"<path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>"#,
         _ => r#"<circle cx="12" cy="12" r="9"/>"#,
     };
     format!(
@@ -135,7 +136,7 @@ fn lighten(hex: &str) -> String {
 }
 
 /// Shared page shell: fonts, tokens, buttons — light theme, English, LTR.
-fn shell(title: &str, accent: &str, extra: &str) -> String {
+pub fn shell(title: &str, accent: &str, extra: &str) -> String {
     // precomputed color-mix replacements (WebKitGTK-safe)
     let a_soft = mix_hex(accent, "#FFFFFF", 0.88);
     let a_tint = mix_hex(accent, "#1B2432", 0.55);
@@ -232,7 +233,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padd
     )
 }
 
-fn identity_js(app: &jbl::App) -> String {
+pub fn identity_js(app: &jbl::App) -> String {
     format!(
         "JarBrowser.setIdentity({{name:{},colorHex:{},colorIdx:{},profile:{},isLauncher:{}}});",
         json(app.name.as_str()),
@@ -300,6 +301,10 @@ header .grow { flex:1; }
   box-shadow:0 8px 28px rgba(0,0,0,.5); }
 .btn.create:hover { filter:brightness(1.09); }
 .btn.create.busy { opacity:.7; pointer-events:none; }
+/* ---------- vpn button ---------- */
+.btn.vpnbtn { background:#131924; border:1px solid #262f3e; color:#c6d0dc; padding:12px 18px;
+  font-size:13.5px; font-weight:660; }
+.btn.vpnbtn:hover { border-color:#3a4658; color:#f4f7fb; }
 /* ---------- search ---------- */
 .search { position:relative; margin-bottom:26px; }
 .search svg { position:absolute; left:16px; top:50%; transform:translateY(-50%); color:#5d6980; }
@@ -530,6 +535,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
       <div class="sub">{n} isolated browser{npl} — each with its own cookies &amp; passwords</div>
     </div>
     <div class="grow"></div>
+    <button class="btn vpnbtn" data-cmd="vpnopen" id="vpn-btn">{ibolt} VPN</button>
     <button class="btn create" data-cmd="create" id="create-btn">{iplus} New jar</button>
   </header>
   <div class="search">
@@ -544,6 +550,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
 <aside id="panel" aria-hidden="true"></aside>"#,
         jar = jar_svg(accent, 46),
         iplus = icon("plus", 15),
+        ibolt = icon("bolt", 15),
         n = instances.len(),
         npl = if instances.len() == 1 { "" } else { "s" },
         root = esc(app.root.to_string_lossy().as_ref()),
@@ -731,6 +738,7 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"/>
     </div>
+    <button class="act" id="vpn" title="VPN (Ctrl+P)">{ivpn}</button>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
     <button class="act" id="settings" title="Settings">⚙</button>
     <button id="jarbtn" title="New tab (home page)">{jar}<span>{name}</span></button>
@@ -772,6 +780,7 @@ document.addEventListener('click', function (e) {{
   if (id==='fwd') {{ JarBrowser.send({{cmd:'forward'}}); return; }}
   if (id==='reload') {{ JarBrowser.send({{cmd:'reload'}}); return; }}
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
+  if (id==='vpn') {{ JarBrowser.send({{cmd:'vpn'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
   if (id==='jarbtn' || e.target.closest('#jarbtn')) {{ JarBrowser.send({{cmd:'home'}}); return; }}
 }});
@@ -794,6 +803,7 @@ window.addEventListener('keydown', function(e){{
   if (c && e.key==='t') {{ e.preventDefault(); JarBrowser.send({{cmd:'newtab'}}); }}
   if (c && e.key==='w') {{ e.preventDefault(); JarBrowser.send({{cmd:'closetab', idx:ACTIVE}}); }}
   if (c && e.key==='j') {{ e.preventDefault(); JarBrowser.send({{cmd:'vault'}}); }}
+  if (c && e.key==='p') {{ e.preventDefault(); JarBrowser.send({{cmd:'vpn'}}); }}
   if (c && e.key==='r') {{ e.preventDefault(); JarBrowser.send({{cmd:'reload'}}); }}
   if (e.altKey && e.key==='ArrowLeft') {{ e.preventDefault(); JarBrowser.send({{cmd:'back'}}); }}
   if (e.altKey && e.key==='ArrowRight') {{ e.preventDefault(); JarBrowser.send({{cmd:'forward'}}); }}
@@ -804,6 +814,7 @@ window.addEventListener('keydown', function(e){{
         jar = jar_svg(accent, 26),
         name = esc(&app.name),
         ivault = icon("key", 15),
+        ivpn = icon("bolt", 15),
     )
 }
 
@@ -859,6 +870,7 @@ h1 { margin:16px 0 3px; font-size:29px; }
   </div>
   <div class="engines">{chips}</div>
   <div class="quick">
+    <button class="btn" data-cmd="vpn">{ibolt} VPN</button>
     <button class="btn" data-cmd="vault">{ikey3} Passwords ({vn})</button>
     <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
     <button class="btn" data-cmd="settings">{igear} Settings</button>
@@ -888,10 +900,18 @@ document.getElementById('q').focus();
         ikey3 = icon("key", 14),
         icookie = icon("browser", 14),
         igear = icon("shield", 14),
+        ibolt = icon("bolt", 14),
     )
 }
 
 // ================================================================ VAULT
+
+/// VPN page for the lib-side dump test (no VpnService state to show yet —
+/// renders the "Off" state + saved-config empty list).
+pub fn vpn_dump_page(app: &jbl::App) -> String {
+    let vpn = std::sync::Arc::new(crate::vpn::VpnService::new());
+    crate::vpn_page::vpn_page(app, &vpn)
+}
 
 /// Saved passwords with show / copy / delete + search.
 pub fn vault_page(app: &jbl::App) -> String {
@@ -1630,6 +1650,7 @@ mod dump_tests {
             ("newtab", super::newtab_page(&browser_app)),
             ("vault", super::vault_page(&browser_app)),
             ("settings", super::settings_page(&browser_app)),
+            ("vpn", super::vpn_dump_page(&browser_app)),
             (
                 "sitedata",
                 super::sitedata_page(

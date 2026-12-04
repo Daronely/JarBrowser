@@ -67,7 +67,10 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Icon, Window, WindowBuilder, WindowId};
-use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, http::Request};
+use wry::{
+    PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder,
+    http::Request,
+};
 
 #[cfg(windows)]
 mod loader;
@@ -173,13 +176,14 @@ impl Win {
 
     /// Create a tab webview as a child of this window. Handlers get their
     /// identity via an Arc<AtomicU64> slot we fill right after build.
+    /// When the VPN is connected the webview is built with a SOCKS5 proxy,
+    /// so only this browser's traffic goes through the tunnel.
     fn new_tab(&mut self, ctx: &mut WebContext, app: &jbl::App, url: Option<String>) {
         let rect = self.content_rect(self.last_size.0, self.last_size.1);
         let slot = Arc::new(AtomicU64::new(0));
         let (s_ipc, s_title, s_load) = (slot.clone(), slot.clone(), slot.clone());
-        let title: String;
 
-        let mut b = WebViewBuilder::new_with_web_context(ctx)
+        let b = WebViewBuilder::new_with_web_context(ctx)
             .with_bounds(rect)
             .with_initialization_script(ui::USER_JS)
             .with_ipc_handler({
@@ -219,17 +223,28 @@ impl Win {
             .with_clipboard(true)
             .with_devtools(false);
 
+        // route this tab through the tunnel when the VPN is up
+        let b = if let Some((host, port)) =
+            VPN_SOCKS.with(|c| c.borrow().clone())
+        {
+            b.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint { host, port }))
+        } else {
+            b
+        };
+
         let tab_url = url.clone().unwrap_or_default();
-        match url {
-            Some(u) => {
-                b = b.with_url(&u);
-                title = String::new();
+        let title = match url.as_deref() {
+            Some("jarb:vpn") => "VPN".to_string(),
+            Some(_) => String::new(),
+            None => "New Tab".to_string(),
+        };
+        let b = match url {
+            Some(u) if u == "jarb:vpn" => {
+                b.with_html(jbl::vpn_page::vpn_page(app, &crate::vpn_ctx().0))
             }
-            None => {
-                b = b.with_html(ui::newtab_page(app));
-                title = "New Tab".into();
-            }
-        }
+            Some(u) => b.with_url(&u),
+            None => b.with_html(ui::newtab_page(app)),
+        };
 
         let wv = match b.build_as_child(&self.window) {
             Ok(wv) => wv,
@@ -311,6 +326,12 @@ enum UserEvent {
     Launch(String),
     /// a page requested a popup / new window -> new tab
     NewTab(String),
+    /// periodic VPN status push to the open VPN tab (from the poll thread)
+    VpnTick,
+    /// VPN state changed (connected / disconnected) — windows may need rebuild
+    VpnChanged,
+    /// open a browser window focused on the VPN page (from the launcher)
+    OpenVpn,
 }
 
 thread_local! {
@@ -320,6 +341,31 @@ thread_local! {
 
 fn current_proxy() -> EventLoopProxy<UserEvent> {
     PROXY.with(|p| p.borrow().clone().unwrap())
+}
+
+thread_local! {
+    /// SOCKS5 endpoint of a live tunnel, set by the event loop before tabs
+    /// are (re)created. wry's builder is not clonable through closures we
+    /// can't reach, so this is the least-invasive channel.
+    static VPN_SOCKS: std::cell::RefCell<Option<(String, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn set_vpn_socks(ep: Option<(String, String)>) {
+    VPN_SOCKS.with(|c| *c.borrow_mut() = ep);
+}
+
+thread_local! {
+    /// the shared VPN service + its runtime, set once in main(), so IPC
+    /// handlers buried in tab_msg can reach them without threading
+    /// parameters through every call.
+    static VPN_CTX: std::cell::RefCell<
+        Option<(Arc<jbl::vpn::VpnService>, Arc<tokio::runtime::Runtime>)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+fn vpn_ctx() -> (Arc<jbl::vpn::VpnService>, Arc<tokio::runtime::Runtime>) {
+    VPN_CTX.with(|c| c.borrow().clone()).expect("vpn ctx initialized")
 }
 
 fn init_proxy(p: &EventLoopProxy<UserEvent>) {
@@ -387,6 +433,16 @@ fn main() {
 
     let app = jbl::App::init(std::env::current_exe().unwrap_or_else(|_| "JarBrowser.exe".into()));
 
+    // ---- VPN: one service per process, shared by all windows ----
+    let vpn = Arc::new(jbl::vpn::VpnService::new());
+    let vpn_rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("vpn runtime"),
+    );
+
     #[cfg(windows)]
     if let Err(e) = loader::init(&app.root.join("bin")) {
         fatal(&format!(
@@ -399,6 +455,25 @@ fn main() {
     let proxy = event_loop.create_proxy();
     init_proxy(&proxy);
 
+    // poll thread: push VpnTick every second while a tunnel exists
+    {
+        let proxy2 = proxy.clone();
+        let vpn2 = vpn.clone();
+        std::thread::Builder::new()
+            .name("jarb-vpn-poll".into())
+            .spawn(move || loop {
+                if let Some(h) = vpn2.current() {
+                    let _ = proxy2.send_event(UserEvent::VpnTick);
+                    let _ = h.status();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            })
+            .expect("vpn poll thread");
+    }
+    VPN_CTX.with(|c| {
+        *c.borrow_mut() = Some((vpn.clone(), vpn_rt.clone()));
+    });
+
     let mut ctx = WebContext::new(Some(app.wv2.clone()));
     let mut wins: HashMap<WindowId, Win> = HashMap::new();
 
@@ -410,6 +485,14 @@ fn main() {
 
     event_loop.run(move |event, _el, control_flow| {
         *control_flow = ControlFlow::Wait;
+
+        // reflect current VPN state into tab creation (proxy attach point)
+        set_vpn_socks(
+            current_vpn_proxy(&vpn).map(|p| match p {
+                ProxyConfig::Socks5(e) => (e.host, e.port),
+                _ => unreachable!(),
+            }),
+        );
 
         // deferred tab creation (needs &mut WebContext)
         let reqs: Vec<(WindowId, Option<String>)> = {
@@ -430,7 +513,7 @@ fn main() {
         match event {
             Event::UserEvent(UserEvent::ChromeMsg(wid, payload)) => {
                 if let Some(w) = wins.get_mut(&wid) {
-                    chrome_msg(&app, &proxy, w, &payload);
+                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
                 }
             }
             Event::UserEvent(UserEvent::TabMeta(hwnd, title, url)) => {
@@ -489,6 +572,14 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::VpnTick) => {
+                vpn_tick(&vpn, &mut wins);
+            }
+            Event::UserEvent(UserEvent::VpnChanged) => {
+                // rebuild every browser window's tabs so they pick up (or drop)
+                // the proxy; internal pages stay as-is
+                rebuild_all_tabs(&vpn, &mut ctx, &app, &mut wins);
+            }
             Event::UserEvent(UserEvent::NewTab(url)) => {
                 if let Some((wid, _)) = wins
                     .iter()
@@ -498,6 +589,27 @@ fn main() {
                     if let Some(w) = wins.get_mut(&wid) {
                         w.pending_tab = Some(Some(url));
                     }
+                }
+            }
+            Event::UserEvent(UserEvent::OpenVpn) => {
+                // any open browser window -> load the VPN page there;
+                // the launcher alone -> open a browser window on it
+                if wins.values().any(|w| !w.is_launcher) {
+                    for w in wins.values_mut() {
+                        if !w.is_launcher {
+                            w.render_internal(&app, jbl::vpn_page::vpn_page(&app, &vpn), "VPN");
+                            break;
+                        }
+                    }
+                } else {
+                    // no browser window: open one whose first tab is the VPN page
+                    set_vpn_socks(
+                        current_vpn_proxy(&vpn).map(|p| match p {
+                            ProxyConfig::Socks5(e) => (e.host, e.port),
+                            _ => unreachable!(),
+                        }),
+                    );
+                    open_browser(_el, &mut ctx, &proxy, &app, &mut wins, Some("jarb:vpn".into()));
                 }
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), window_id, .. } => {
@@ -627,7 +739,14 @@ fn open_browser(
 
 // ---------------------------------------------------------------- IPC: chrome/launcher
 
-fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, payload: &str) {
+fn chrome_msg(
+    app: &jbl::App,
+    proxy: &EventLoopProxy<UserEvent>,
+    vpn: &Arc<jbl::vpn::VpnService>,
+    vpn_rt: &Arc<tokio::runtime::Runtime>,
+    w: &mut Win,
+    payload: &str,
+) {
     let v: serde_json::Value = match serde_json::from_str(payload) {
         Ok(v) => v,
         Err(_) => return,
@@ -693,6 +812,56 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
                 Ok(()) => {
                     reload_launcher(app, w);
                     toast(&w.chrome, &format!("\u{1F3A8} New look for \u{201c}{}\u{201d}", name), true);
+                }
+                Err(e) => toast(&w.chrome, &e, false),
+            }
+        }
+
+        // ---- VPN ----
+        "vpnopen" => {
+            // open this jar's browser on the VPN internal page
+            let _ = proxy.send_event(UserEvent::OpenVpn);
+        }
+        "vpn" => {
+            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+        }
+        "vpnconnect" => {
+            let raw = str_of("raw");
+            if raw.trim().is_empty() {
+                toast(&w.chrome, "Paste a config first", false);
+                return;
+            }
+            match vpn.connect(raw, vpn_rt.handle().clone()) {
+                Ok(()) => {
+                    w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+                }
+                Err(e) => toast(&w.chrome, &e, false),
+            }
+        }
+        "vpndisconnect" => {
+            vpn.disconnect();
+            let _ = proxy.send_event(UserEvent::VpnChanged);
+            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+        }
+        "vpndelete" => {
+            vpn.delete_config(str_of("name"));
+            w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
+        }
+        "vpnconnectsaved" => {
+            let name = str_of("name");
+            let raw = vpn
+                .configs()
+                .into_iter()
+                .find(|(k, _)| k.split(':').next() == Some(name))
+                .map(|(_, r)| r)
+                .unwrap_or_default();
+            if raw.is_empty() {
+                toast(&w.chrome, "Config not found", false);
+                return;
+            }
+            match vpn.connect(&raw, vpn_rt.handle().clone()) {
+                Ok(()) => {
+                    w.render_internal(app, jbl::vpn_page::vpn_page(app, vpn), "VPN");
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -917,6 +1086,64 @@ fn chrome_msg(app: &jbl::App, proxy: &EventLoopProxy<UserEvent>, w: &mut Win, pa
     }
 }
 
+// ---------------------------------------------------------------- vpn glue
+
+/// Current SOCKS5 proxy endpoint webviews should use: Some when connected.
+fn current_vpn_proxy(vpn: &Arc<jbl::vpn::VpnService>) -> Option<ProxyConfig> {
+    let h = vpn.current()?;
+    if h.status().state != "connected" {
+        return None;
+    }
+    let port = h.socks_port();
+    if port == 0 {
+        return None;
+    }
+    Some(ProxyConfig::Socks5(ProxyEndpoint {
+        host: "127.0.0.1".into(),
+        port: port.to_string(),
+    }))
+}
+
+/// Push a fresh status payload into every open VPN tab (any window).
+fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) {
+    let st = vpn
+        .current()
+        .map(|h| serde_json::to_string(&h.status()).unwrap_or_default())
+        .unwrap_or_else(|| "null".into());
+    for w in wins.values() {
+        for t in &w.tabs {
+            if t.url.is_empty() && t.title == "VPN" {
+                eval(&t.wv, &format!("if(window.VpnUI)VpnUI.push({});", st));
+            }
+        }
+    }
+}
+
+/// Rebuild every browser tab so new webviews carry (or drop) the proxy.
+/// Old tabs are closed and reopened at their current URL.
+fn rebuild_all_tabs(
+    vpn: &Arc<jbl::vpn::VpnService>,
+    ctx: &mut WebContext,
+    app: &jbl::App,
+    wins: &mut HashMap<WindowId, Win>,
+) {
+    let _ = current_vpn_proxy(vpn); // state read for logging only
+    for w in wins.values_mut() {
+        if w.is_launcher {
+            continue;
+        }
+        // snapshot the tab urls we keep
+        let urls: Vec<Option<String>> = w.tabs.iter().map(|t| {
+            if t.url.is_empty() { None } else { Some(t.url.clone()) }
+        }).collect();
+        w.tabs.clear();
+        w.active = 0;
+        for u in urls {
+            w.new_tab(ctx, app, u);
+        }
+    }
+}
+
 fn reload_launcher(app: &jbl::App, w: &mut Win) {
     // only the launcher window ever reloads its own page
     if !w.is_launcher {
@@ -1009,9 +1236,10 @@ fn tab_msg(
         "vault" | "settings" | "sitedata" | "home" | "clearcookies" | "clearsite"
         | "delsite" | "delneversave" | "opendata" | "pwdcopy" | "pwduser" | "pwdreveal" | "pwddel"
         | "pwdsave2" => {
+            let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {
-                chrome_msg(app, &proxy, w, payload);
+                chrome_msg(app, &proxy, &vpn, &vpn_rt, w, payload);
             }
             return;
         }

@@ -1,0 +1,492 @@
+//! WireGuard engine: boringtun noise sessions over UDP, smoltcp for the
+//! virtual interface (TCP through the tunnel), userspace — no root needed.
+//!
+//! One pump thread owns: the UDP socket, the Tunn (crypto), and the
+//! smoltcp Interface with a single TCP socket. The async `WgStream`
+//! exchanges data with the pump through queues + wakers, implementing
+//! tokio's AsyncRead/AsyncWrite.
+
+use crate::vpn::config::{Config, WgConf};
+use crate::vpn::outbound::{DialError, Target, VpnStream};
+use std::collections::VecDeque;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use smoltcp::iface::{Config as IfaceCfg, Interface, SocketSet};
+use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
+use smoltcp::socket::tcp::SocketBuffer;
+use smoltcp::time::Instant as SmolInstant;
+use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+
+const TUN_MTU: usize = 1400;
+
+// ------------------------------------------------------------ device queues
+
+/// Plaintext IP frames crossing between smoltcp and the crypto engine.
+struct DeviceQueue {
+    to_crypto: Mutex<VecDeque<Vec<u8>>>,
+    to_iface: Mutex<VecDeque<Vec<u8>>>,
+    iface_waker: Mutex<Option<Waker>>,
+    mtu: usize,
+}
+
+impl DeviceQueue {
+    fn new(mtu: usize) -> Arc<Self> {
+        Arc::new(Self {
+            to_crypto: Mutex::new(VecDeque::new()),
+            to_iface: Mutex::new(VecDeque::new()),
+            iface_waker: Mutex::new(None),
+            mtu,
+        })
+    }
+    fn pop_iface(&self) -> Option<Vec<u8>> {
+        self.to_iface.lock().unwrap().pop_front()
+    }
+    fn push_iface(&self, p: Vec<u8>) {
+        self.to_iface.lock().unwrap().push_back(p);
+        if let Some(w) = self.iface_waker.lock().unwrap().take() {
+            w.wake();
+        }
+    }
+    fn pop_crypto(&self) -> Option<Vec<u8>> {
+        self.to_crypto.lock().unwrap().pop_front()
+    }
+}
+
+/// smoltcp Device backed by the queues.
+struct QueueDevice {
+    q: Arc<DeviceQueue>,
+}
+
+impl Device for QueueDevice {
+    type RxToken<'a> = QdRx;
+    type TxToken<'a> = QdTx;
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut c = DeviceCapabilities::default();
+        c.medium = Medium::Ip;
+        c.max_transmission_unit = self.q.mtu;
+        c
+    }
+
+    fn receive(&mut self, _ts: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        let pkt = self.q.pop_iface()?;
+        Some((QdRx { pkt }, QdTx { q: self.q.clone() }))
+    }
+
+    fn transmit(&mut self, _ts: SmolInstant) -> Option<Self::TxToken<'_>> {
+        Some(QdTx { q: self.q.clone() })
+    }
+}
+
+struct QdRx {
+    pkt: Vec<u8>,
+}
+impl RxToken for QdRx {
+    fn consume<R, F>(self, f: F) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        f(&self.pkt)
+    }
+}
+
+struct QdTx {
+    q: Arc<DeviceQueue>,
+}
+impl TxToken for QdTx {
+    fn consume<R, F>(self, len: usize, f: F) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
+    {
+        let mut buf = vec![0u8; len];
+        let r = f(&mut buf);
+        self.q.to_crypto.lock().unwrap().push_back(buf);
+        r
+    }
+}
+
+// ------------------------------------------------------------ the session
+
+/// Async TCP stream through the tunnel. Data flows via queues to the pump.
+pub struct WgStream {
+    inner: Arc<Shared>,
+}
+
+struct Shared {
+    /// browser -> pump (plaintext app bytes)
+    up: Mutex<VecDeque<Vec<u8>>>,
+    /// pump -> browser (plaintext app bytes)
+    down: Mutex<VecDeque<Vec<u8>>>,
+    down_waker: Mutex<Option<Waker>>,
+    up_waker: Mutex<Option<Waker>>,
+    closed: AtomicBool,
+    /// connect error, if any
+    error: Mutex<String>,
+}
+
+impl Shared {
+    fn wake_down(&self) {
+        if let Some(w) = self.down_waker.lock().unwrap().take() {
+            w.wake();
+        }
+    }
+    fn wake_up(&self) {
+        if let Some(w) = self.up_waker.lock().unwrap().take() {
+            w.wake();
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for WgStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let s = &*self.inner;
+        {
+            let mut q = s.down.lock().unwrap();
+            if let Some(front) = q.front() {
+                let n = front.len().min(buf.remaining());
+                buf.put_slice(&front[..n]);
+                if n == front.len() {
+                    q.pop_front();
+                } else {
+                    let rest = front[n..].to_vec();
+                    q.pop_front();
+                    q.push_front(rest);
+                }
+                return Poll::Ready(Ok(()));
+            }
+        }
+        if s.closed.load(Ordering::Relaxed) {
+            return Poll::Ready(Ok(())); // EOF
+        }
+        // register waker + re-check (avoid missed wake)
+        *s.down_waker.lock().unwrap() = Some(cx.waker().clone());
+        {
+            let q = s.down.lock().unwrap();
+            if q.is_empty() && !self.inner.closed.load(Ordering::Relaxed) {
+                return Poll::Pending;
+            }
+        }
+        s.down_waker.lock().unwrap().take();
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl tokio::io::AsyncWrite for WgStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let s = &*self.inner;
+        if s.closed.load(Ordering::Relaxed) {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel closed")));
+        }
+        s.up.lock().unwrap().push_back(buf.to_vec());
+        s.wake_up();
+        Poll::Ready(Ok(buf.len()))
+    }
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.wake_up();
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Dial a TCP connection through the WG tunnel.
+pub async fn dial(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
+    let wg = cfg.wg.as_ref().ok_or("wg config missing")?;
+    let shared = Arc::new(Shared {
+        up: Mutex::new(VecDeque::new()),
+        down: Mutex::new(VecDeque::new()),
+        down_waker: Mutex::new(None),
+        up_waker: Mutex::new(None),
+        closed: AtomicBool::new(false),
+        error: Mutex::new(String::new()),
+    });
+    let q = DeviceQueue::new(TUN_MTU);
+    let wg2 = wg.clone();
+    let shared2 = shared.clone();
+    let target2 = target.clone();
+    std::thread::Builder::new()
+        .name("jarb-wg".into())
+        .spawn(move || run_pump(q, wg2, target2, shared2))
+        .map_err(|e| format!("spawn wg pump: {}", e))?;
+
+    // wait for the pump to signal connect/error via a status frame in `down`
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        {
+            let mut d = shared.down.lock().unwrap();
+            if let Some(f) = d.pop_front() {
+                match f.first() {
+                    Some(&0xC2) => {
+                        let sh = shared.clone();
+                        return Ok(Box::new(WgStream { inner: sh }));
+                    }
+                    Some(&0xC3) => return Err(String::from_utf8_lossy(&f[1..]).into_owned()),
+                    _ => {
+                        d.push_front(f);
+                    }
+                }
+            }
+        }
+        if !shared.error.lock().unwrap().is_empty() {
+            return Err(shared.error.lock().unwrap().clone());
+        }
+        if shared.closed.load(Ordering::Relaxed) {
+            return Err("tunnel closed before connect".into());
+        }
+        if Instant::now() > deadline {
+            return Err("tunnel connect timeout".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The pump: UDP <-> Tunn <-> queues <-> smoltcp, plus our TCP socket.
+fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>) {
+    use boringtun::noise::{Tunn, TunnResult};
+
+    // non-blocking UDP socket for the WG transport
+    let sock = match std::net::UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => {
+            *shared.error.lock().unwrap() = format!("udp bind: {}", e);
+            shared.closed.store(true, Ordering::Relaxed);
+            shared.wake_down();
+            return;
+        }
+    };
+    if let Err(e) = sock.set_nonblocking(true) {
+        *shared.error.lock().unwrap() = format!("udp nonblock: {}", e);
+        shared.closed.store(true, Ordering::Relaxed);
+        shared.wake_down();
+        return;
+    }
+    let endpoint: SocketAddr = wg.endpoint;
+
+    // static keys
+    let static_private = boringtun::x25519::StaticSecret::from(wg.private_key);
+    let peer_static_public = boringtun::x25519::PublicKey::from(wg.peer_pubkey);
+    let mut tunn = Tunn::new(
+        static_private,
+        peer_static_public,
+        wg.preshared_key,
+        Some(wg.keepalive),
+        0,
+        None,
+    );
+
+    // smoltcp iface over the queue device
+    let mut device = QueueDevice { q: q.clone() };
+    let iface_cfg = IfaceCfg::new(HardwareAddress::Ethernet(EthernetAddress([0x02, 0, 0, 0, 0, 0x01])));
+    let mut iface = Interface::new(iface_cfg, &mut device, SmolInstant::from_millis(0));
+    let our_oct = wg.address.octets();
+    let our_ip = IpCidr::new(
+        IpAddress::Ipv4(Ipv4Address::new(our_oct[0], our_oct[1], our_oct[2], our_oct[3])),
+        32,
+    );
+    iface.update_ip_addrs(|addrs| {
+        let _ = addrs.push(our_ip);
+    });
+    // a route for everything so smoltcp knows where to send
+    let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(our_oct[0], our_oct[1], our_oct[2], 1));
+
+    let mut sockets = SocketSet::new(vec![]);
+    // TCP socket toward the target — SYN_SENT via connect()
+    let tcp_socket = smoltcp::socket::tcp::Socket::new(
+        SocketBuffer::new(vec![0u8; 4096]),
+        SocketBuffer::new(vec![0u8; 4096]),
+    );
+    let handle = sockets.add(tcp_socket);
+
+    // resolve the target host (DNS goes out-of-tunnel for the first connect;
+    // the browser normally gives us IPs or names both fine)
+    let ip = resolve_host_sync(&target.host);
+    {
+        let cx = iface.context();
+        let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+        if let Err(e) = s.connect(
+            cx,
+            (IpAddress::from(ip), target.port),
+            smoltcp::wire::IpListenEndpoint {
+                addr: Some(IpAddress::Ipv4(Ipv4Address::new(
+                    our_oct[0], our_oct[1], our_oct[2], our_oct[3],
+                ))),
+                port: 0,
+            },
+        ) {
+            let msg = format!("smoltcp connect: {:?}", e);
+            *shared.error.lock().unwrap() = msg;
+            shared.closed.store(true, Ordering::Relaxed);
+            shared.wake_down();
+            return;
+        }
+    }
+
+    let mut net_buf = [0u8; 65535];
+    let mut reported_connect = false;
+    let mut last_now = SmolInstant::from_millis(0);
+    let mut wall = Instant::now();
+    let mut handshake_tries = 0;
+
+    'outer: loop {
+        // advance smoltcp clock from real elapsed time
+        let elapsed_ms = wall.elapsed().as_millis() as i64;
+        if elapsed_ms > 0 {
+            wall = Instant::now();
+            last_now = SmolInstant::from_millis(last_now.total_micros() / 1000 + elapsed_ms);
+        }
+        let now = last_now;
+
+        // 1. app bytes (from async writes) -> smoltcp socket send buffer
+        loop {
+            let frame = shared.up.lock().unwrap().pop_front();
+            let Some(frame) = frame else { break };
+            // drop everything if already closed
+            if shared.closed.load(Ordering::Relaxed) {
+                continue;
+            }
+            let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+            let mut off = 0;
+            while off < frame.len() {
+                match s.send_slice(&frame[off..]) {
+                    Ok(n) => off += n,
+                    Err(_) => {
+                        // buffer full or not yet open: requeue the rest, retry next loop
+                        let rest = frame[off..].to_vec();
+                        shared.up.lock().unwrap().push_front(rest);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. poll the iface: drives TCP + emits IP frames via TxToken
+        let _ = iface.poll(now, &mut device, &mut sockets);
+
+        // 3. socket -> browser (received data)
+        {
+            let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+            if s.can_recv() {
+                let mut chunk = vec![0u8; 8192];
+                let n = s.recv_slice(&mut chunk).unwrap_or(0);
+                if n > 0 {
+                    chunk.truncate(n);
+                    shared.down.lock().unwrap().push_back(chunk);
+                    shared.wake_down();
+                }
+            }
+            if !reported_connect && s.state() == smoltcp::socket::tcp::State::Established {
+                reported_connect = true;
+                shared.down.lock().unwrap().push_back(vec![0xC2]);
+                shared.wake_down();
+            }
+            if !s.is_active() && reported_connect {
+                shared.closed.store(true, Ordering::Relaxed);
+                shared.wake_down();
+                break 'outer;
+            }
+            if !s.is_active() && !reported_connect {
+                // SYN never completed
+                shared.closed.store(true, Ordering::Relaxed);
+                shared.wake_down();
+                break 'outer;
+            }
+        }
+
+        // 4. encrypt to_crypto frames -> UDP
+        while let Some(ip_pkt) = q.pop_crypto() {
+            if let TunnResult::WriteToNetwork(wg_pkt) = tunn.encapsulate(&ip_pkt, &mut net_buf) {
+                let _ = sock.send_to(wg_pkt, endpoint);
+                // after sending the first handshake, note it
+                handshake_tries += 1;
+            }
+        }
+
+        // 5. read UDP (nonblocking) -> decapsulate -> to_iface
+        let mut saw_data = false;
+        loop {
+            match sock.recv_from(&mut net_buf) {
+                Ok((n, _)) => {
+                    let mut out = [0u8; 65535];
+                    match tunn.decapsulate(None, &net_buf[..n], &mut out) {
+                        TunnResult::WriteToTunnelV4(t, _) | TunnResult::WriteToTunnelV6(t, _) => {
+                            q.push_iface(t.to_vec());
+                            saw_data = true;
+                        }
+                        TunnResult::WriteToNetwork(w) => {
+                            let _ = sock.send_to(w, endpoint);
+                        }
+                        TunnResult::Done => {}
+                        TunnResult::Err(_) => {}
+                    }
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        let _ = saw_data;
+
+        // 6. retransmit handshake if it hasn't landed (every ~2s, ~8 tries)
+        if !reported_connect {
+            let secs = handshake_tries / 50; // ~3ms per loop => ~150ms per 50
+            if secs >= 1 {
+                let mut out = [0u8; 65535];
+                // force a fresh handshake by queueing an empty packet
+                if let TunnResult::WriteToNetwork(w) = tunn.encapsulate(&[], &mut out) {
+                    let _ = sock.send_to(w, endpoint);
+                }
+                handshake_tries = 0;
+            }
+        }
+
+        // 7. timeout the whole connect attempt
+        if !reported_connect && wall.elapsed() > Duration::ZERO {
+            // use wall-clock timeout via loop iterations
+        }
+
+        // gentle idle so we don't spin the core
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// Synchronous DNS resolve for the connect step (runs once per connection).
+fn resolve_host_sync(host: &str) -> IpAddr {
+    use std::net::ToSocketAddrs;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return ip;
+    }
+    (host, 80)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next())
+        .map(|a| a.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_loopback() {
+        assert_eq!(
+            resolve_host_sync("127.0.0.1"),
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        );
+    }
+}

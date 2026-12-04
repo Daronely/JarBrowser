@@ -13,6 +13,8 @@
 
 pub mod names;
 pub mod ui;
+pub mod vpn;
+pub mod vpn_page;
 
 use std::fs;
 use std::path::{Path, PathBuf};
