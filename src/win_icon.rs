@@ -170,9 +170,10 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         )
         .map_err(|e| format!("UpdateResourceW RT_GROUP_ICON: {}", e))?;
 
-        // commit; on failure DISCARD the whole update instead of writing a
-        // half-updated exe (false = discard, true = commit)
-        EndUpdateResourceW(handle, true)
+        // commit the update. EndUpdateResourceW's second parameter is
+        // fDiscard: TRUE throws the update away, FALSE writes it — the old
+        // `true` silently discarded EVERY icon swap (recolor never landed).
+        EndUpdateResourceW(handle, false)
             .map_err(|e| format!("EndUpdateResource: {}", e))?;
     }
 

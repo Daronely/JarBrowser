@@ -30,7 +30,9 @@ pub fn vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     let now = crate::vpn::stats::now_ms();
     let up = crate::vpn::stats::uptime_h(stats.since_ms, now);
     let ping = crate::vpn::stats::ping_h(stats.ping_ms);
-    let speed = crate::vpn::stats::speed_h(stats.speed);
+    // bytes_h, not speed_h: the markup already appends "/s" (speed_h added
+    // a second one — the dock showed "1.5 KB/s/s" until the first tick)
+    let speed = crate::vpn::stats::bytes_h(stats.speed);
 
     // config picker: one row per saved config, the active one highlighted
     let mut rows = String::new();
@@ -89,6 +91,7 @@ html,body { height:100%; }
 .dbtn:active { transform:scale(.94); }
 .dbtn.disc { color:#ff8f85; }
 .dbtn.disc:hover { border-color:#4b2321; background:#1d1113; }
+.dbtn:disabled { opacity:.4; cursor:default; pointer-events:none; }
 .err { color:#ef6b62; font-size:.74rem; padding:0 14px 6px; }
 "#;
 
@@ -109,7 +112,7 @@ html,body { height:100%; }
       <span><b id="v-up">{up}</b></span>
     </span>
     <span class="btns">
-      <button class="dbtn disc" data-cmd="vpndisconnect" id="disc" title="Disconnect">Disconnect</button>
+      <button class="dbtn disc" data-cmd="vpndisconnect" id="disc" title="Disconnect"{disc_dis}>Disconnect</button>
       <button class="dbtn" data-cmd="vpnclose" id="x" title="Close panel">Close</button>
     </span>
   </div>
@@ -153,6 +156,7 @@ JarBrowser.bind(document);
         speed = speed,
         up = up,
         rows = rows,
+        disc_dis = if st.as_ref().map(|s| s.state == "connected" || s.state == "connecting").unwrap_or(false) { "" } else { " disabled" },
         ident = ui::identity_js(app),
     )
 }

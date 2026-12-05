@@ -180,6 +180,9 @@ impl VpnService {
                             h2.state.store(S_ERROR, Ordering::Relaxed);
                             *h2.error.lock().unwrap() =
                                 "handshake failed — check the config and server".into();
+                            // tear the inbound down too — a failed connect
+                            // used to leave its listener running forever
+                            h2.shutdown.store(true, Ordering::Relaxed);
                             return Err("probe failed".into());
                         }
                         let (ping, speed) = ok.unwrap();
@@ -270,6 +273,9 @@ async fn probe(cfg: &Config, inbound_port: u16) -> Option<(u64, u64)> {
     }
     // CONNECT to the config's own server (cheap, always up if config is real)
     let host = cfg.server.clone();
+    if host.len() > 255 {
+        return None; // SOCKS5 domain field is one byte long
+    }
     let port_remote = cfg.port;
     let mut req = vec![5u8, 1, 0, 3, host.len() as u8];
     req.extend_from_slice(host.as_bytes());

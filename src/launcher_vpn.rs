@@ -74,6 +74,7 @@ pub fn launcher_vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
 .status .grow { flex:1; }
 .btn.disc { background:#2a1215; border:1px solid #5b2a28; color:#f0b4b0; }
 .btn.disc:hover { border-color:#7a3530; }
+.btn.disc:disabled { opacity:.4; cursor:default; pointer-events:none; }
 .statgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; margin:18px 0 4px; }
 .stat { border:1px solid #1d2431; border-radius:14px; padding:13px 15px; background:#11161f; }
 .stat .k { color:#5d6980; font-size:.7rem; text-transform:uppercase; letter-spacing:.07em; }
@@ -126,7 +127,7 @@ textarea::placeholder { color:#566070; }
       <div class="sub">{name}{sep}{kind}</div>
     </div>
     <span class="grow"></span>
-    <button class="btn disc" data-cmd="vpndisconnect" id="disc">Disconnect</button>
+    <button class="btn disc" data-cmd="vpndisconnect" id="disc"{disc_dis}>Disconnect</button>
   </div>
   {err_html}
 
@@ -162,6 +163,15 @@ textarea::placeholder { color:#566070; }
 JarBrowser.bind(document);
 (function () {{
   var el = function (i) {{ return document.getElementById(i); }};
+  // "Connect & save" must carry the textarea's text: the generic data-cmd
+  // binder only sends data-* attributes, so without this handler `raw` was
+  // always missing and every connect died with "Paste a config first".
+  if (el('go')) el('go').addEventListener('click', function (e) {{
+    e.stopImmediatePropagation();
+    var raw = (el('raw') && el('raw').value) || '';
+    if (!raw.trim()) {{ JarBrowser.toast('Paste a config first', false); return; }}
+    JarBrowser.send({{ cmd: 'vpnconnect', raw: raw }});
+  }});
   if (el('autoconn')) el('autoconn').addEventListener('change', function () {{
     JarBrowser.send({{ cmd: 'vpnauto', on: el('autoconn').checked }});
   }});
@@ -199,6 +209,7 @@ JarBrowser.bind(document);
         tx = tx,
         rx = rx,
         chk = if auto { "checked" } else { "" },
+        disc_dis = if st.as_ref().map(|s| s.state == "connected" || s.state == "connecting").unwrap_or(false) { "" } else { " disabled" },
         rows = rows,
         ident = ui::identity_js(app),
     )

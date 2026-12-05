@@ -606,6 +606,11 @@ pub fn rename_instance(
         }
     }
 
+    // preserve the jar's color BEFORE the registry entry moves (color_for
+    // after the move would mint a fresh random color AND resurrect the old
+    // name's registry entry)
+    let kept_color = app.color_for(old);
+
     // registry: move entry, keep color/created
     let mut reg = app.registry();
     let entry = reg.remove(old);
@@ -614,27 +619,23 @@ pub fn rename_instance(
     } else {
         reg.insert(
             want.clone(),
-            serde_json::json!({ "color": app.color_for(old), "created": now() }),
+            serde_json::json!({ "color": kept_color, "created": now() }),
         );
     }
     let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
 
-    // per-profile config: move the file
-    let old_cfg = app.root.join("profiles").join(old).join("config.json");
+    // per-profile config: the folder rename already moved config.json with
+    // it — only seed one when the profile has none, and NEVER overwrite the
+    // moved file (that used to re-randomize the jar's color on rename)
     let new_cfg = app.root.join("profiles").join(&want).join("config.json");
-    if new_data.exists() {
-        if old_cfg.exists() {
-            let _ = fs::copy(&old_cfg, app.root.join("profiles").join(&want).join("config.json"));
-        } else {
-            let _ = save_config(
-                &app.root,
-                &want,
-                &Config { color: app.color_for(old), created: now(), engine: "google".into() },
-                false,
-            );
-        }
+    if new_data.exists() && !new_cfg.exists() {
+        let _ = save_config(
+            &app.root,
+            &want,
+            &Config { color: kept_color, created: now(), engine: "google".into() },
+            false,
+        );
     }
-    let _ = new_cfg; // (kept for clarity; the copy above landed next to it)
 
     app.log(&format!("renamed instance {} -> {}", old, want));
     Ok(want)
@@ -678,7 +679,9 @@ pub fn set_instance_color(
     let _ = save_config(
         &app.root,
         name,
-        &Config { color: c, created: now(), engine: "google".into() },
+        // empty engine = keep the jar's chosen search engine (merge);
+        // passing "google" here used to reset it on every recolor
+        &Config { color: c, created: now(), engine: String::new() },
         true,
     );
     app.log(&format!("recolor instance {} -> {}", name, c));
@@ -717,19 +720,21 @@ pub fn classify_input(s: &str) -> Target {
     if t == "localhost" || t.starts_with("localhost:") {
         return Target::Url(format!("http://{}", t));
     }
-    // an IP address
+    // an IP address (every octet non-empty: "1..2.3" is a search, not a URL)
     if t.split('.').count() == 4
-        && t.split('.').all(|p| p.chars().all(|c| c.is_ascii_digit()))
+        && t.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
     {
         return Target::Url(format!("http://{}", t));
     }
     let looks_domain = {
         let no_space = !t.contains(char::is_whitespace);
         let has_dot = t.contains('.');
+        // empty labels ("1..2.3", ".com") are not domains
+        let labels_ok = !t.contains("..") && !t.starts_with('.');
         let ascii_ok = t
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-:%/?=&#~+".contains(c));
-        no_space && has_dot && ascii_ok
+        no_space && has_dot && labels_ok && ascii_ok
     };
     if looks_domain {
         Target::Url(format!("https://{}", t))
@@ -835,9 +840,11 @@ fn ensure_writable_dir(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(".write-probe");
-    let ok = fs::write(&probe, b"t").and_then(|_| fs::remove_file(&probe)).is_ok();
-    // if create_dir_all succeeded but write failed (e.g. read-only), still ok
-    ok || dir.is_dir()
+    // the WRITE is the test: an existing-but-read-only C:\JarBrowser must
+    // fall back to %LOCALAPPDATA% (the old `|| dir.is_dir()` defeated that)
+    let ok = fs::write(&probe, b"t").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
 }
 
 fn config_path(root: &Path, name: &str) -> PathBuf {
@@ -845,10 +852,15 @@ fn config_path(root: &Path, name: &str) -> PathBuf {
 }
 
 fn load_config(_exe_dir: &Path, name: &str) -> Option<Config> {
-    // reads from the fixed root (config is per profile, not per exe location)
-    let root = PathBuf::from(ROOT_DIR);
-    read_json(&config_path(&root, name))
-        .or_else(|| read_json(&config_path(&fallback_root(), name)))
+    // reads from the fixed root (config is per profile, not per exe location).
+    // ROOT_DIR is "" on Linux — probing it would read profiles/ relative to
+    // whatever the CWD happens to be; skip straight to the real root there.
+    if !ROOT_DIR.is_empty() {
+        if let Some(c) = read_json(&config_path(&PathBuf::from(ROOT_DIR), name)) {
+            return Some(c);
+        }
+    }
+    read_json(&config_path(&fallback_root(), name))
 }
 
 fn save_config(root: &Path, name: &str, c: &Config, merge: bool) -> std::io::Result<()> {
@@ -858,9 +870,9 @@ fn save_config(root: &Path, name: &str, c: &Config, merge: bool) -> std::io::Res
         if !c.engine.is_empty() {
             old.engine = c.engine.clone();
         }
-        if c.color != 0 || old.color == 0 {
-            old.color = c.color;
-        }
+        // every caller passes an explicit color (0 is a VALID palette entry —
+        // the old `c.color != 0` guard made recoloring to amber a silent no-op)
+        old.color = c.color;
         old.created = if old.created != 0 { old.created } else { c.created };
         old
     } else {
@@ -921,6 +933,10 @@ fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// Tests mutate process-wide env (JARBROWSER_HOME) — serialize them so
+    /// parallel test threads can't steal each other's data root mid-assert.
+    pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn temp_root(tag: &str) -> std::path::PathBuf {
         use std::fs;
         let tmp = std::env::temp_dir().join(format!("jbl_{}", tag));
@@ -932,6 +948,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip_and_defaults() {
+        let _g = ENV_LOCK.lock().unwrap();
         let dir = temp_root("settings-test");
         let app = App::init(dir.join("JarBrowser.exe"));
         // on Linux JARBROWSER_HOME is the root; on Windows C:\JarBrowser
@@ -964,6 +981,7 @@ mod tests {
 
     #[test]
     fn shelf_signature_changes_on_new_jar() {
+        let _g = ENV_LOCK.lock().unwrap();
         // the focus-reload guard: signature must change only when the shelf
         // actually changes, and must be stable across calls otherwise
         let dir = temp_root("shelf-sig-test");
@@ -984,6 +1002,7 @@ mod tests {
 
     #[test]
     fn launcher_sections_render() {
+        let _g = ENV_LOCK.lock().unwrap();
         let dir = temp_root("sections-test");
         let launcher = App::init(dir.join("JarBrowser.exe"));
         let jar = App::init(dir.join("Zephyr42.exe"));
@@ -1030,6 +1049,7 @@ mod tests {
             ("what is 2+2", false),
             ("www.wikipedia.org", true),
             ("Cats & dogs", false),
+            ("1..2.3", false),
         ] {
             let got = matches!(classify_input(q), Target::Url(_));
             assert_eq!(got, is_url, "query: {:?}", q);
@@ -1046,6 +1066,7 @@ mod tests {
 
     #[test]
     fn rename_and_recolor_pipeline() {
+        let _g = ENV_LOCK.lock().unwrap();
         use std::fs;
         let tmp = std::env::temp_dir().join("jbl_rename_test");
         let _ = fs::remove_dir_all(&tmp);
@@ -1101,6 +1122,43 @@ mod tests {
         assert!(set_instance_color(&app, "NoSuchJar", 3, &swapper).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rename_and_recolor_keep_identity() {
+        let _g = ENV_LOCK.lock().unwrap();
+        // regression suite for the identity bugs:
+        // - rename must KEEP the jar's color (config.json moves with the
+        //   folder; it must not be re-seeded with a random color) and must
+        //   not resurrect the old name in the registry
+        // - recolor must KEEP the jar's search engine
+        // - color 0 (amber) is a valid recolor target, not a silent no-op
+        let dir = temp_root("identity-test");
+        let lp = dir.join("JarBrowser");
+        fs::write(&lp, MARKER).unwrap();
+        let app = App::init(lp);
+        let noop = |_p: &Path, _c: usize| -> Result<(), String> { Ok(()) };
+
+        let inst = create_instance(&app, Some("Kestrel5"), Some(6)).unwrap();
+        // give the jar a non-default engine via its profile config
+        let jar = App::init(inst.exe_path.clone());
+        jar.set_engine("duckduckgo");
+        assert_eq!(app.color_for("Kestrel5"), 6);
+
+        let renamed = rename_instance(&app, "Kestrel5", "Kestrel9", &noop).unwrap();
+        assert_eq!(renamed, "Kestrel9");
+        assert_eq!(app.color_for("Kestrel9"), 6, "rename must keep the color");
+        assert!(!app.registry().contains_key("Kestrel5"), "old registry entry leaked");
+        let jar2 = App::init(exe_file(&app.exe_dir, "Kestrel9"));
+        assert_eq!(jar2.color, 6, "profile config must keep the color");
+        assert_eq!(jar2.engine(), "duckduckgo", "rename must keep the engine");
+
+        // recolor keeps the engine, and color 0 actually lands
+        set_instance_color(&app, "Kestrel9", 0, &noop).unwrap();
+        assert_eq!(app.color_for("Kestrel9"), 0, "color 0 must be settable");
+        let jar3 = App::init(exe_file(&app.exe_dir, "Kestrel9"));
+        assert_eq!(jar3.color, 0);
+        assert_eq!(jar3.engine(), "duckduckgo", "recolor must keep the engine");
     }
 
     #[test]

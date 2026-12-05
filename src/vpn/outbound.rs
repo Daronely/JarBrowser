@@ -206,19 +206,41 @@ mod danger {
 
 // ----------------------------------------------------------------- Trojan
 
+/// Build a spec-compliant Trojan request:
+/// hex(SHA224(password)) CRLF CMD(1) ATYP(1) ADDR PORT(2) CRLF.
+/// (The old code sent hex of the RAW password plus a textual "host:port" —
+/// no real Trojan server would ever accept that.)
+fn trojan_request(password: &str, target: &Target) -> Vec<u8> {
+    use sha2::{Digest, Sha224};
+    let hash = Sha224::digest(password.as_bytes());
+    let mut req = Vec::with_capacity(56 + 2 + 1 + 1 + target.host.len() + 2 + 2);
+    for b in hash.iter() {
+        req.extend_from_slice(format!("{:02x}", b).as_bytes());
+    }
+    req.extend_from_slice(b"\r\n");
+    req.push(1); // CMD: CONNECT
+    if let Ok(v) = target.host.parse::<std::net::Ipv4Addr>() {
+        req.push(1);
+        req.extend_from_slice(&v.octets());
+    } else if let Ok(v) = target.host.parse::<std::net::Ipv6Addr>() {
+        req.push(4);
+        req.extend_from_slice(&v.octets());
+    } else {
+        req.push(3);
+        req.push(target.host.len() as u8);
+        req.extend_from_slice(target.host.as_bytes());
+    }
+    req.extend_from_slice(&target.port.to_be_bytes());
+    req.extend_from_slice(b"\r\n");
+    req
+}
+
 async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::AsyncWriteExt;
 
     let tls = cfg.tls.as_ref().ok_or("trojan without tls")?;
     let mut s = tls_connect(cfg, tls).await?;
-    // trojan request: hex(password) CRLF host : port CRLF
-    let mut req = Vec::with_capacity(cfg.password.len() * 2 + target.host.len() + 12);
-    for b in cfg.password.as_bytes() {
-        req.extend_from_slice(format!("{:02x}", b).as_bytes());
-    }
-    req.extend_from_slice(b"\r\n");
-    req.extend_from_slice(target.host.as_bytes());
-    req.extend_from_slice(format!(":{}\r\n", target.port).as_bytes());
+    let req = trojan_request(&cfg.password, target);
     s.write_all(&req).await.map_err(|e| e.to_string())?;
     // trojan sends nothing back before data — the stream is ready
     Ok(Box::new(s))
@@ -286,5 +308,28 @@ fn uuid_bytes(u: &str) -> [u8; 16] {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trojan_request_is_spec_compliant() {
+        let req = trojan_request("s3cr3t", &Target { host: "example.com".into(), port: 443 });
+        // hex(SHA224) = 56 hex chars, then CRLF
+        assert!(req[..56].iter().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(&req[56..58], b"\r\n");
+        assert_eq!(req[58], 1, "CMD must be CONNECT");
+        assert_eq!(req[59], 3, "ATYP must be domain");
+        assert_eq!(req[60] as usize, "example.com".len());
+        let n = req.len();
+        assert_eq!(&req[n - 2..], b"\r\n");
+        assert_eq!(u16::from_be_bytes([req[n - 4], req[n - 3]]), 443);
+        // IPv4 target uses ATYP 1 + 4 octets
+        let req4 = trojan_request("p", &Target { host: "1.2.3.4".into(), port: 80 });
+        assert_eq!(req4[59], 1);
+        assert_eq!(&req4[60..64], &[1, 2, 3, 4]);
+    }
 }
 

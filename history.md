@@ -6,6 +6,99 @@
 
 ---
 
+## v3.9.3 — The full-code bug hunt: every file read, every bug fixed
+
+**The whole codebase was read end to end (~7,700 lines). 25+ real bugs fixed —
+five of them silent killers — plus a coat of polish that keeps the exact same
+look.**
+
+### The silent killers (you felt these, you couldn't name them)
+- **The New jar button was invisible-ish.** The launcher's accent substitution
+  replaced `VARACC` *before* `VARACCSH`/`VARACCL` — mangling them into invalid
+  CSS (`#FFB020L`). The create-button gradient, the nav glow and the search
+  focus ring were all silently dropped by the CSS parser. Longest tokens now
+  substitute first; the gradient is back.
+- **"Connect & save" in the launcher's VPN section never connected.** The
+  generic binder only sends `data-*` attributes — the textarea's text was
+  never attached, so every attempt died with "Paste a config first". The
+  button now carries the raw config itself.
+- **Recoloring a jar never changed its exe icon.** `EndUpdateResourceW`'s
+  second parameter is *fDiscard* — the code passed `true` ("commit" in a
+  backwards comment), throwing away every icon update. Now `false`: the
+  icon actually lands.
+- **Trojan configs could never work.** The dialer sent hex of the *raw*
+  password plus a textual `host:port` — not the Trojan protocol. Now it's
+  spec-compliant: `hex(SHA224(password)) CRLF CMD ATYP ADDR PORT CRLF`
+  (new `sha2` dependency + a byte-level unit test).
+- **Renaming a jar re-rolled its color.** The profile config was re-seeded
+  *after* the folder rename with a fresh random color (and resurrected the
+  old name in the registry). Rename now preserves color, engine and registry
+  exactly; recolor no longer resets the search engine to Google; and color 0
+  (amber) is settable again — the old merge guard treated it as "unset".
+
+### The interaction bugs
+- **Closing a tab left of the active one switched your tab.** Active index
+  now follows the tab you were on.
+- **Connecting/disconnecting the VPN wiped internal pages.** Passwords /
+  Settings / Site Data tabs became New Tab on every proxy rebuild, and the
+  active tab jumped to the last one. Rebuild now restores internal pages by
+  title and keeps the active tab.
+- **Edit-panel clicks on icons did nothing.** The X and Delete buttons carry
+  SVG icons; clicks landed on the `<svg>` and the id-matching handler ignored
+  them. Delegated `closest()` now catches the whole button.
+- **Rename + recolor in one Save failed half-way.** The recolor was addressed
+  to the OLD name (already renamed). It now targets the new name.
+- **Double-clicking Launch opened three windows.** The card dblclick handler
+  now ignores buttons.
+- **The password-save bubble was unstyled** (`jb-save` id vs `#jbsave` CSS) —
+  a bare div at the page bottom. Ids match now.
+- **The "Sure?" confirm wiped button icons** (textContent → innerHTML).
+- **Popups and dock commands could steer the wrong window** in multi-window
+  sessions — both now carry their owning window/tab identity.
+- **Manual vault entry mangled full URLs** ("https://https://…"). `host_of`
+  handles bare hosts and URLs alike.
+- **Deleting a jar froze the UI** (profile wipe on the UI thread) — now a
+  background thread with a result event, same pattern as create/setcolor.
+- **Recolor said "jar is ready — double-click to launch"** — it now says the
+  color changed (dedicated event).
+
+### Engine & platform fixes
+- **The VPN inbound leaked its port after disconnect** — the accept loop
+  blocked forever on `accept()`; shutdown now interrupts it and drops the
+  listener (new regression test binds the port again after `stop()`).
+- **A failed VPN probe left the inbound running** — error path now tears it
+  down.
+- **Read-only `C:\JarBrowser` no longer traps Windows** — the writability
+  probe actually tests the write, so the %LOCALAPPDATA% fallback engages.
+- **`JARBROWSER_HOME` vault key path** matched to the real data root (it was
+  nested one folder too deep); tab crash logs land in the data root on both
+  platforms.
+- **Linux config reads** no longer probe a CWD-relative path; `1..2.3`-style
+  input is a search, not a URL; `@` inside SOCKS passwords parses correctly;
+  engine commands are validated against the engine list.
+- **Emoji purged from pages** (📂 button, 🗑/🎉 toasts) — inline SVG / plain
+  text per the house rule; dead `{{ }}` CSS rules in vault/settings/sitedata
+  revived; the About card reads its version from the build, never stale.
+
+### Polish (same shape, better feel)
+- Tab strip scrolls when tabs overflow (they used to vanish off-edge).
+- Long jar names ellipsize inside their card instead of a fixed 180px cut.
+- Disconnect buttons are disabled when the tunnel is off (dock + launcher).
+- Keyboard focus ring on color swatches; slim dark scrollbars in the panel;
+  smoother engine-chip transitions; the panel save-row styles no longer
+  stretch the header's New jar button.
+
+### Tests
+- **27 green** (24 unit + 3 E2E), clippy **0 warnings** (`--all-targets`).
+- New regression tests: rename/recolor identity suite, color-0 recolor,
+  Trojan request bytes, inbound port release, `1..2.3` classification.
+- Headless UI matrix: **38/38 flows pass, zero console errors** (launcher
+  12-flow matrix, VPN manager + dock, chrome tabs/omnibox, vault form).
+- Tests that mutate `JARBROWSER_HOME` now serialize behind a lock — no more
+  parallel-test root races.
+
+---
+
 ## v3.9.2 — The vanishing-jar fix: three roots, one story
 
 **User report:** *"clicking create freezes the page, the window closes after

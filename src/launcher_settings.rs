@@ -102,7 +102,7 @@ input.dir::placeholder { color:#566070; }
 
   <div class="card">
     <h3>About</h3>
-    <div class="data">JarBrowser <b>3.9.2</b> · launcher + tabbed multi-profile browser + userspace VPN.<br/>
+    <div class="data">JarBrowser <b>{ver}</b> · launcher + tabbed multi-profile browser + userspace VPN.<br/>
     Data root: <b>{root}</b> · {n} jar{npl} installed · passwords vault: {vault}.</div>
   </div>
 </div>
@@ -119,6 +119,7 @@ JarBrowser.bind(document);
         root = ui::esc(&app.root.to_string_lossy()),
         n = n,
         npl = if n == 1 { "" } else { "s" },
+        ver = env!("CARGO_PKG_VERSION"),
         vault = if cfg!(target_os = "windows") { "DPAPI" } else { "AES-256-GCM" },
         ident = ui::identity_js(app),
     )

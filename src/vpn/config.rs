@@ -146,7 +146,7 @@ fn split_uri(t: &str) -> Result<(String, String, String, String), String> {
         Some(i) => (&body[..i], &body[i + 1..]),
         None => (body, ""),
     };
-    let (userinfo, hostport) = match body.find('@') {
+    let (userinfo, hostport) = match body.rfind('@') {
         Some(i) => (&body[..i], &body[i + 1..]),
         None => ("", body),
     };

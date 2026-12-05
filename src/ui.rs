@@ -350,8 +350,9 @@ header .grow { flex:1; }
   border:1px solid var(--VARC); box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 8px 20px -8px VARC5;
   transition:transform .18s; }
 .card:hover .glyph { transform:scale(1.06) rotate(-2deg); }
+.card .meta { flex:1; min-width:0; }
 .card .nm { font-weight:680; font-size:16px; color:#f2f6fb; letter-spacing:-.01em;
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .card .ago { color:#718093; font-size:.75rem; margin-top:2px; }
 .card .badges { display:flex; gap:13px; margin-top:15px; position:relative; }
 .badge { display:flex; align-items:center; gap:6px; color:#8b98ab; font-size:.74rem; }
@@ -393,7 +394,11 @@ header .grow { flex:1; }
 #panel .pclose { margin-left:auto; background:none; border:none; color:#5d6980; font-size:17px;
   cursor:pointer; padding:6px 10px; border-radius:9px; }
 #panel .pclose:hover { color:#e6edf3; background:#1a2130; }
-#panel .pbody { padding:22px; overflow-y:auto; flex:1; }
+#panel .pbody { padding:22px; overflow-y:auto; flex:1; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:#2c3546 transparent; }
+#panel .pbody::-webkit-scrollbar { width:6px; }
+#panel .pbody::-webkit-scrollbar-thumb { background:#2c3546; border-radius:4px; }
+#panel .pbody::-webkit-scrollbar-track { background:transparent; }
 #panel label { display:block; color:#8b98ab; font-size:.72rem; font-weight:650; letter-spacing:.08em;
   text-transform:uppercase; margin:0 0 8px; }
 #panel .field + .field { margin-top:24px; }
@@ -407,14 +412,16 @@ header .grow { flex:1; }
 .sw { aspect-ratio:1; border-radius:12px; border:2px solid transparent; cursor:pointer; padding:0;
   outline:none; position:relative; transition:transform .13s, border-color .13s; }
 .sw:hover { transform:scale(1.12); }
+.sw:focus-visible { outline:2px solid #e6edf3; outline-offset:2px; }
 .sw.on { border-color:#e6edf3; }
 .sw.on::after { content:''; position:absolute; inset:0; display:flex; align-items:center;
   justify-content:center; }
 .sw.on::after { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230c0f14' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 13l5 5L20 6'/%3E%3C/svg%3E");
   background-repeat:no-repeat; background-position:center; background-size:60%; }
-/* save row */
+/* save row (scoped to the panel — a bare `.btn { flex:1 }` leaked into the
+   header and stretched the New jar button across half the window) */
 #panel .psave { padding:18px 22px; border-top:1px solid #1a2130; display:flex; gap:12px; }
-.btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
+#panel .psave .btn { flex:1; justify-content:center; padding:12px 10px; font-size:13.5px; }
 .btn.save { background:#e6edf3; color:#0c0f14; }
 .btn.save:hover { filter:brightness(.95); }
 .btn.ghost { background:#141927; color:#c4cdd8; border:1px solid #232c3c; font-weight:560; }
@@ -445,12 +452,15 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
 /* toast handled by JarBrowser.toast */
 "#;
 
-    // substitute accent vars (WebKitGTK-safe: precomputed, no color-mix)
+    // substitute accent vars (WebKitGTK-safe: precomputed, no color-mix).
+    // LONGEST TOKENS FIRST: "VARACC" is a prefix of VARACCSH/VARACCSH2/VARACCL,
+    // so replacing it first mangled them into e.g. "#FFB020SH" — invalid CSS
+    // that killed the create-button gradient and every accent shadow.
     let extra = extra
-        .replace("VARACC", accent)
         .replace("VARACCSH2", &rgba_of(accent, 0.13))
         .replace("VARACCSH", &rgba_of(accent, 0.38))
-        .replace("VARACCL", &lighten(accent));
+        .replace("VARACCL", &lighten(accent))
+        .replace("VARACC", accent);
 
     // ---- cards ----
     let mut cards = String::new();
@@ -635,6 +645,8 @@ document.getElementById('q').addEventListener('input', function () {{
 document.addEventListener('dblclick', function (e) {{
   var card = e.target.closest ? e.target.closest('.card') : null;
   if (!card || card.classList.contains('empty')) return;
+  // double-clicking the Edit/Launch BUTTONS must not fire launch again
+  if (e.target.closest && e.target.closest('button')) return;
   JarBrowser.send({{ cmd: 'launch', name: card.getAttribute('data-name') }});
 }});
 
@@ -646,8 +658,8 @@ function openPanel(name) {{
   if (!tpl) return;
   panel.innerHTML = tpl.innerHTML;
   cur = name; origName = name;
-  curColor = parseInt(tpl.getAttribute('data-color') || '0', 10);
-  curColor = document.querySelector('.card[data-name="' + CSS.escape(name) + '"]').getAttribute('data-color') * 1;
+  var card = document.querySelector('.card[data-name="' + CSS.escape(name) + '"]');
+  curColor = card ? card.getAttribute('data-color') * 1 : 0;
   panel.classList.add('on'); veil.classList.add('on');
   panel.setAttribute('aria-hidden', 'false');
   setTimeout(function () {{ var i = document.getElementById('p-name'); if (i) i.focus(); }}, 240);
@@ -666,33 +678,42 @@ document.addEventListener('keydown', function (e) {{
   if (e.key === 'Escape' && cur) closePanel();
 }});
 
-// panel-internal events (delegated, panel content is re-rendered)
+// panel-internal events (delegated, panel content is re-rendered).
+// closest(), not e.target.id: the close/delete buttons carry SVG icons —
+// a click on the icon lands on the <svg>, and id-matching silently no-oped.
 panel.addEventListener('click', function (e) {{
-  if (e.target.id === 'p-close' || e.target.id === 'p-cancel') {{ closePanel(); return; }}
-  if (e.target.classList.contains('sw')) {{
+  var hit = function (sel) {{ return e.target.closest ? e.target.closest(sel) : null; }};
+  if (hit('#p-close') || hit('#p-cancel')) {{ closePanel(); return; }}
+  var sw = hit('.sw');
+  if (sw) {{
     document.querySelectorAll('.sw').forEach(function (s) {{ s.classList.remove('on'); }});
-    e.target.classList.add('on');
-    curColor = e.target.getAttribute('data-color') * 1;
+    sw.classList.add('on');
+    curColor = sw.getAttribute('data-color') * 1;
     return;
   }}
-  if (e.target.id === 'p-del') {{
+  if (hit('#p-del')) {{
     if (confirm('Delete "' + cur + '"?\n\nThis removes the exe AND its whole data folder. No undo.')) {{
       JarBrowser.send({{ cmd: 'delete', name: cur }});
       closePanel();
     }}
     return;
   }}
-  if (e.target.id === 'p-save') {{
+  if (hit('#p-save')) {{
     var want = (document.getElementById('p-name').value || '').trim();
+    var origCard = document.querySelector('.card[data-name="' + CSS.escape(origName) + '"]');
+    var origColor = origCard ? origCard.getAttribute('data-color') * 1 : curColor;
+    var renamed = false;
     if (want !== origName) {{
       if (!/^[A-Za-z0-9_-]+$/.test(want)) {{
         JarBrowser.toast('Name: letters, digits, - and _ only', false); return;
       }}
       JarBrowser.send({{ cmd: 'rename', name: origName, newname: want }});
+      renamed = true;
     }}
-    var origColor = document.querySelector('.card[data-name="' + CSS.escape(origName) + '"]').getAttribute('data-color') * 1;
     if (curColor !== origColor) {{
-      JarBrowser.send({{ cmd: 'setcolor', name: origName, color: curColor }});
+      // after a rename the OLD name no longer exists — recolor the NEW one
+      // (Rust handles rename first, then setcolor, in event order)
+      JarBrowser.send({{ cmd: 'setcolor', name: renamed ? want : origName, color: curColor }});
     }}
     closePanel();
     return;
@@ -742,9 +763,13 @@ pub fn chrome_page(app: &jbl::App) -> String {
 html,body { height:100%; }
 #jbc { position:fixed; inset:0; display:flex; flex-direction:column;
   background:#0e131c; font-size:13px; }
-/* tab strip */
-#tabs { display:flex; align-items:flex-end; gap:4px; padding:7px 10px 0; overflow:hidden;
+/* tab strip (scrolls when tabs overflow — they used to vanish off-edge) */
+#tabs { display:flex; align-items:flex-end; gap:4px; padding:7px 10px 0; overflow-x:auto; overflow-y:hidden;
+  scrollbar-width:thin; scrollbar-color:#2c3546 transparent;
   background:linear-gradient(#0e131c,#0e131c); }
+#tabs::-webkit-scrollbar { height:4px; }
+#tabs::-webkit-scrollbar-thumb { background:#2c3546; border-radius:4px; }
+#tabs::-webkit-scrollbar-track { background:transparent; }
 /* hand cursor on every clickable control */
 button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 [data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo { cursor:pointer; }
@@ -954,7 +979,8 @@ h1 { margin:16px 0 3px; font-size:29px; }
 .qwrap svg { position:absolute; right:19px; top:50%; transform:translateY(-50%); color:#9aa3b2; }
 .engines { display:flex; gap:6px; justify-content:center; margin-top:14px; flex-wrap:wrap; }
 .eng { padding:6px 15px; border-radius:999px; background:#eef1f7; color:#47536b;
-  font-size:12.4px; font-weight:550; border:1px solid transparent; cursor:pointer; }
+  font-size:12.4px; font-weight:550; border:1px solid transparent; cursor:pointer;
+  transition:background .13s, color .13s; }
 .eng:hover { background:#e4e9f4; }
 .eng.on { background:var(--jb); color:#fff; font-weight:640; }
 .quick { display:flex; gap:9px; justify-content:center; margin-top:27px; flex-wrap:wrap; }
@@ -1085,8 +1111,8 @@ pub fn vault_page(app: &jbl::App) -> String {
 #af-err.show { display:block; }
 .vrow { display:flex; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--line);
   border-radius:13px; margin-bottom:9px; background:#fbfcfe; transition:border-color .12s; }
-.vrow:hover {{ border-color:#d5dcea; transform:translateY(-1px); box-shadow:0 3px 10px rgba(20,30,55,.06); }}
-.vrow {{ transition:border-color .12s, box-shadow .12s, transform .12s; }}
+.vrow:hover { border-color:#d5dcea; transform:translateY(-1px); box-shadow:0 3px 10px rgba(20,30,55,.06); }
+.vrow { transition:border-color .12s, box-shadow .12s, transform .12s; }
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
   background:#EEF1F7; color:var(--jb-tint);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
@@ -1095,8 +1121,8 @@ pub fn vault_page(app: &jbl::App) -> String {
 .meta { color:var(--sub); font-size:.79rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pw { width:160px; font-family:'Cascadia Code',Consolas,monospace; font-size:.86rem; color:#3d475a; }
 .acts { display:flex; gap:6px; flex-shrink:0; }
-.acts .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
-.btn:active {{ transform:scale(.97); }}
+.acts .btn { transition:background .12s, border-color .12s, transform .1s; }
+.btn:active { transform:scale(.97); }
 .btn { padding:7px 13px; font-size:.82rem; }
 .empty { color:var(--sub); text-align:center; padding:46px 12px; line-height:2.1; }
 .sec { margin-top:18px; }
@@ -1229,8 +1255,8 @@ pub fn settings_page(app: &jbl::App) -> String {
 .row:first-of-type { border-top:none; }
 .pill { display:inline-block; padding:3px 11px; border-radius:999px; background:#eef1f7;
   color:#47536b; font-size:.8rem; margin:2px; }
-.danger-zone .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
-.btn:active {{ transform:scale(.97); }}
+.danger-zone .btn { transition:background .12s, border-color .12s, transform .1s; }
+.btn:active { transform:scale(.97); }
 .btn { margin-right:8px; }
 "#;
 
@@ -1268,7 +1294,7 @@ pub fn settings_page(app: &jbl::App) -> String {
     <p class="hint">Everything for this browser lives in:</p>
     <p><code>{data}</code></p>
     <p class="hint">Move the exe anywhere — it always reads its data from here.</p>
-    <div><button class="btn" data-cmd="opendata">📂 Open folder</button></div>
+    <div><button class="btn" data-cmd="opendata">{ifolder} Open folder</button></div>
   </div>
 </div>
 <script>
@@ -1281,6 +1307,7 @@ JarBrowser.bind(document);
         name = esc(&app.name),
         data = esc(app.profile.to_string_lossy().as_ref()),
         ident = identity_js(app),
+        ifolder = icon("folder", 14),
     )
 }
 
@@ -1351,8 +1378,8 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 .host { font-weight:640; font-size:.95rem; }
 .meta { color:var(--sub); font-size:.79rem; }
 .acts { flex-shrink:0; }
-.acts .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
-.btn:active {{ transform:scale(.97); }}
+.acts .btn { transition:background .12s, border-color .12s, transform .1s; }
+.btn:active { transform:scale(.97); }
 .btn { padding:7px 13px; font-size:.82rem; }
 .empty { color:var(--sub); text-align:center; padding:46px 12px; line-height:2.1; }
 "#;
@@ -1566,10 +1593,12 @@ pub const USER_JS: &str = r##"
   function savePrompt(o) {
     try {
       ensureCss();
-      var old = document.getElementById('jb-save');
+      // the CSS targets #jbsave — the old 'jb-save' id left the bubble
+      // completely unstyled (a bare div at the end of the page)
+      var old = document.getElementById('jbsave');
       if (old) old.remove();
       var el = document.createElement('div');
-      el.id = 'jb-save';
+      el.id = 'jbsave';
       el.innerHTML =
         '<svg width="32" height="32" viewBox="0 0 64 64" style="flex-shrink:0">' +
         '<rect x="14" y="11" width="36" height="7" rx="2" fill="#8A93A0"/>' +
@@ -1654,9 +1683,11 @@ pub const USER_JS: &str = r##"
       if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies') && !el.getAttribute('data-armed')) {
         e.preventDefault();
         el.setAttribute('data-armed', '1');
-        var prev = el.textContent;
-        el.textContent = 'Sure?';
-        setTimeout(function () { el.removeAttribute('data-armed'); el.textContent = prev; }, 2600);
+        // innerHTML, not textContent: buttons carry inline SVG icons that
+        // textContent would destroy (the icon never came back)
+        var prev = el.innerHTML;
+        el.innerHTML = 'Sure?';
+        setTimeout(function () { el.removeAttribute('data-armed'); el.innerHTML = prev; }, 2600);
         return;
       }
       var d = {};
@@ -1698,6 +1729,7 @@ mod dump_tests {
 
     #[test]
     fn dump_pages_and_verify_create_pipeline() {
+        let _g = crate::tests::ENV_LOCK.lock().unwrap();
         let out = match std::env::var("JARB_DUMP_PAGES") {
             Ok(o) if !o.is_empty() => std::path::PathBuf::from(o),
             _ => return,

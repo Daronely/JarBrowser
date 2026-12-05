@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "3.9.2"
+version = "3.9.3"
 edition = "2021"
 description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"
@@ -25,6 +25,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "
 boringtun = "0.7.1"
 tokio-rustls = "0.26.6"
 socket2 = "0.6.5"
+sha2 = "0.10"
 
 # GUI stack: Windows (WebView2) and Linux (WebKitGTK) both build the full UI.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]

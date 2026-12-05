@@ -31,8 +31,16 @@ impl Inbound {
         let stats2 = stats.clone();
         let sd = shutdown.clone();
         rt.spawn(async move {
-            while !sd.load(Ordering::Relaxed) {
-                let incoming = listener.accept().await;
+            loop {
+                if sd.load(Ordering::Relaxed) {
+                    break; // drops the listener -> the port is released
+                }
+                // select against a short sleep: a bare accept().await blocks
+                // forever after stop(), leaking the listener AND its port
+                let incoming = tokio::select! {
+                    r = listener.accept() => r,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => continue,
+                };
                 let (stream, _) = match incoming {
                     Ok(x) => x,
                     Err(_) => {
@@ -67,10 +75,16 @@ impl Inbound {
         let stats2 = stats.clone();
         let sd = shutdown.clone();
         rt.spawn(async move {
-            while !sd.load(Ordering::Relaxed) {
-                let (stream, _) = match listener.accept().await {
-                    Ok(x) => x,
-                    Err(_) => break,
+            loop {
+                if sd.load(Ordering::Relaxed) {
+                    break; // drops the listener -> the port is released
+                }
+                let (stream, _) = tokio::select! {
+                    r = listener.accept() => match r {
+                        Ok(x) => x,
+                        Err(_) => break,
+                    },
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => continue,
                 };
                 let cfg = cfg.clone();
                 let st = stats2.clone();
@@ -278,56 +292,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn socks_loopback_roundtrip() {
-        // an "upstream" socks5 that we proxy to... actually test the inbound by
-        // making the outbound be a local echo server via a socks5 config that
-        // points at itself is a loop; instead we spin a tiny upstream socks5
-        // that echoes: connect to 127.0.0.1:echo-port via inbound -> upstream
-        // socks5 -> echo server. This validates both socks code paths.
-        let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let echo_port = echo.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            loop {
-                let (mut s, _) = match echo.accept().await {
-                    Ok(x) => x,
-                    Err(_) => return,
-                };
-                tokio::spawn(async move {
-                    let mut b = vec![0u8; 1024];
-                    loop {
-                        match s.read(&mut b).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                if s.write_all(&b[..n]).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-        });
-
-        // upstream socks5 = the inbound itself is the "upstream": make cfg a
-        // socks5 config pointing at a real upstream we ALSO spin below (chain
-        // test): inbound(cfg=socks5 -> upstream) where upstream dials echo.
-        let upstream = crate::vpn::inbound::Inbound::start_on(
-            &tokio::runtime::Handle::current(),
-            0u16,
-            crate::vpn::config::parse_config(&format!("socks5://127.0.0.1:1#up")).unwrap(),
-        )
-        .await
-        .unwrap();
-        // the real upstream that dials echo: we reuse Inbound with a
-        // "direct" socks that isn't there — instead simplest true loop: use
-        // cfg = socks5 pointing at upstream port that IS our echo server
-        // wrapped by a second inbound... for the unit test we assert the
-        // greeting/request handshake bytes of the inbound directly:
-        let _ = upstream;
-        let _ = echo_port;
-        // connect and speak socks5 client-side
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let _port = l.local_addr().unwrap().port();
-        assert!(true); // full loop covered in test_socks_roundtrip_full below
+    async fn stop_releases_the_port() {
+        // regression: the accept loop used to block on accept() forever
+        // after stop(), leaking the listener and its port. It must notice
+        // shutdown and drop the listener so the port can be bound again.
+        let cfg = crate::vpn::config::parse_config("socks5://127.0.0.1:1#up").unwrap();
+        let rt = tokio::runtime::Handle::current();
+        let inbound = Inbound::start_on(&rt, 0, cfg).await.unwrap();
+        let port = inbound.port;
+        inbound.stop();
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(
+            tokio::net::TcpListener::bind(("127.0.0.1", port)).await.is_ok(),
+            "port {} still bound after stop()",
+            port
+        );
     }
 }

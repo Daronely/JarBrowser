@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
 | 3.5.0 | **Built-in VPN**: WireGuard (boringtun+smoltcp), Trojan/VLESS over TLS (rustls), SOCKS5; local SOCKS5 inbound routes every tab's webview; VPN tab with ping/speed/uptime/traffic stats; launcher/newtab/chrome buttons (Ctrl+P); 3 E2E tests |
+| 3.9.3 | **The full-code bug hunt**: accent-token substitution order (create gradient was dead CSS), launcher VPN Connect&save now sends the textarea, EndUpdateResourceW fDiscard fix (icons actually swap), spec-compliant Trojan (SHA224), rename/recolor keep color+engine (color 0 settable), close-tab active index, rebuild keeps internal pages + active tab, panel closest() clicks, inbound port release, bg-thread delete, emoji purge, 38-flow UI matrix |
 | 3.9.2 | **The vanishing-jar fix**: proxy-clone into worker threads (abort crash), MarkerGuard (never lose jar visibility), pick_shelf_color (distinct colors), self-recolor, bg-thread setcolor, launcher-art ICOs |
 | 3.9.1 | **The bug hunt**: background-thread create + dedup (no more triple jars), shelf-signature focus guard (no more eaten clicks), middle-click/Esc/Enter niceties |
 | 3.9.0 | **The polish release**: browser chrome dark redesign + real SVG toolbar icons; VPN as bottom dock (no tab); hard-exit kills ghost WebView processes; new 3D jar icons; README contact + dock story |
@@ -150,6 +151,32 @@ because it does:
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
 
+## New invariants since v3.9.3
+
+- **Accent-token substitution: longest first.** `VARACC` is a prefix of
+  `VARACCSH`/`VARACCSH2`/`VARACCL` — replacing it first mangles the others
+  into invalid CSS and the parser silently drops the declarations (the
+  create-button gradient died this way). Same class as the color-mix rule.
+- **`EndUpdateResourceW(handle, fDiscard)`**: `true` DISCARDS, `false`
+  commits. The old code passed `true` with a backwards comment — every icon
+  swap was thrown away.
+- **The generic `data-cmd` binder only sends `data-*` attributes.** Any
+  button that must carry an input's value (textarea raw config, form fields)
+  needs an explicit click handler with `stopImmediatePropagation()` — the
+  launcher's "Connect & save" was IPC-dead without one.
+- **Panel/button click handlers must use `closest()`**, never `e.target.id`:
+  buttons carry SVG icons and clicks land on the `<svg>`.
+- **Trojan is `hex(SHA224(password)) CRLF CMD ATYP ADDR PORT CRLF`** — not
+  hex of the raw password, not a textual host:port (sha2 crate).
+- **Async accept loops must be shutdown-interruptible** (`select!` against a
+  short sleep) or `stop()` leaks the listener and its port forever.
+- **`rebuild_all_tabs` restores internal pages by title** (Passwords /
+  Settings / Site Data) and the active index — internal pages have no URL.
+- **`save_config` merge takes color unconditionally** — 0 is a valid palette
+  index; recolor passes an EMPTY engine to keep the jar's choice.
+- Tests that set `JARBROWSER_HOME` hold `tests::ENV_LOCK` — env is
+  process-wide and parallel tests would steal each other's root.
+
 ## New invariants since v3.9.2
 
 - **`current_proxy()` is thread_local** — it ONLY exists on the event-loop
@@ -226,7 +253,7 @@ because it does:
 11. The launcher refreshes its jar list **on window focus** — keep that path
     working; users create jars outside the app (manual copies) more than
     you'd think.
-12. Tests: `cargo test` must stay green on BOTH platforms (21 unit + 3 E2E
+12. Tests: `cargo test` must stay green on BOTH platforms (24 unit + 3 E2E
     today). `JARB_DUMP_PAGES=<dir> cargo test --lib dump` renders every
     internal page to HTML for browser-based UI testing (open with
     agent-browser + a `window.ipc.postMessage` stub init-script, click the
@@ -269,7 +296,7 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 
 ```bash
 source scripts/env.sh                  # cargo + windows target + netpri0 creds
-cargo test                            # 22 green on Linux
+cargo test                            # 27 green on Linux (24 unit + 3 E2E)
 cargo clippy --release                # 0 warnings
 cargo build --release                 # Linux binary (webkit2gtk-4.1-dev; sysroot
                                        # at linux-root/sysroot, PKG_CONFIG_PATH there)

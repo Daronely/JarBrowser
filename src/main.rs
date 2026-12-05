@@ -243,9 +243,12 @@ impl Win {
             })
             .with_new_window_req_handler({
                 let proxy = current_proxy();
+                let s_win = slot.clone();
                 move |uri, _f| {
-                    // popups (target=_blank) become a new tab in this window
-                    let _ = proxy.send_event(UserEvent::NewTab(uri));
+                    // popups (target=_blank) become a new tab in the window
+                    // that OWNS this tab (not an arbitrary browser window)
+                    let hwnd = s_win.load(Ordering::SeqCst);
+                    let _ = proxy.send_event(UserEvent::NewTab(hwnd, uri));
                     wry::NewWindowResponse::Deny
                 }
             })
@@ -301,13 +304,7 @@ impl Win {
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(
-                        std::env::var_os("JARBROWSER_HOME")
-                            .map(std::path::PathBuf::from)
-                            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/jarbrowser")))
-                            .map(|d| d.join("crash.log"))
-                            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/crash.log")),
-                    )
+                    .open(app.root.join("crash.log"))
                 {
                     use std::io::Write;
                     let _ = writeln!(f, "tab webview failed: {}", e);
@@ -330,12 +327,13 @@ impl Win {
             size: LogicalSize::new(w, jbl::vpn_page::DOCK_H.min(h)).into(),
         };
         let p = current_proxy();
+        let wid = self.window.id();
         let b = WebViewBuilder::new_with_web_context(ctx)
             .with_bounds(rect)
             .with_html(jbl::vpn_page::vpn_page(app, vpn))
             .with_initialization_script(ui::USER_JS)
             .with_ipc_handler(move |req: Request<String>| {
-                let _ = p.send_event(UserEvent::DockMsg(req.body().to_string()));
+                let _ = p.send_event(UserEvent::DockMsg(wid, req.body().to_string()));
             })
             // the dock never navigates to the web
             .with_navigation_handler(|uri| !uri.starts_with("http"));
@@ -372,7 +370,11 @@ impl Win {
         }
         if idx < self.tabs.len() {
             self.tabs.remove(idx);
-            if self.active >= self.tabs.len() {
+            // closing a tab LEFT of the active one must keep the same tab
+            // active (the old code silently switched to the next tab)
+            if idx < self.active {
+                self.active -= 1;
+            } else if self.active >= self.tabs.len() {
                 self.active = self.tabs.len() - 1;
             }
             self.show_active();
@@ -417,13 +419,15 @@ fn app_identity(app: &jbl::App) -> String {
 enum UserEvent {
     ChromeMsg(WindowId, String),
     TabMsg(u64, String),
-    /// VPN dock webview IPC (payload routed like chrome commands)
-    DockMsg(String),
+    /// VPN dock webview IPC (payload routed like chrome commands); the
+    /// window id keeps multi-window docks from steering the wrong window
+    DockMsg(WindowId, String),
     TabMeta(u64, String, String),
     /// launch a browser exe by name (from the launcher UI)
     Launch(String),
-    /// a page requested a popup / new window -> new tab
-    NewTab(String),
+    /// a page requested a popup / new window -> new tab in the OWNING window
+    /// (hwnd identifies it; 0 = unknown, fall back to the first browser)
+    NewTab(u64, String),
     /// periodic VPN status push to the open VPN dock (from the poll thread)
     VpnTick,
     /// VPN state changed (connected / disconnected) — windows may need rebuild
@@ -437,6 +441,10 @@ enum UserEvent {
     CreateDone(String, usize),
     /// jar creation failed on the background thread (error text)
     CreateFailed(String),
+    /// jar recolor finished on the background thread (name)
+    RecolorDone(String),
+    /// jar deletion finished on the background thread (name, result)
+    DeleteDone(String, Result<(), String>),
 }
 
 thread_local! {
@@ -708,20 +716,14 @@ fn main() {
                     .unwrap_or_default();
                 tab_msg(&mut wins, &app, hwnd, &payload, &tab_url);
             }
-            Event::UserEvent(UserEvent::DockMsg(payload)) => {
+            Event::UserEvent(UserEvent::DockMsg(wid, payload)) => {
                 // the dock's commands are chrome-level commands (connect,
                 // disconnect, close...) — route through chrome_msg for the
-                // focused browser window
-                if let Some((wid, _)) = wins
-                    .iter()
-                    .find(|(_, w)| !w.is_launcher && w.vpn_dock.is_some())
-                    .map(|(k, _)| (*k, ()))
-                {
-                    if let Some(w) = wins.get_mut(&wid) {
-                        let (vpn, vpn_rt) = vpn_ctx();
-                        let proxy = current_proxy();
-                        chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
-                    }
+                // window that OWNS this dock
+                if let Some(w) = wins.get_mut(&wid) {
+                    let (vpn, vpn_rt) = vpn_ctx();
+                    let proxy = current_proxy();
+                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
                 }
             }
             Event::UserEvent(UserEvent::CreateDone(name, color)) => {
@@ -755,6 +757,32 @@ fn main() {
                 for w in wins.values_mut() {
                     if w.is_launcher {
                         toast(&w.chrome, &err, false);
+                        break;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::RecolorDone(name)) => {
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        reload_launcher(&app, w);
+                        toast(&w.chrome, &format!("\u{201c}{}\u{201d} got a new jar color", name), true);
+                        break;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::DeleteDone(name, result)) => {
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        match result {
+                            Ok(()) => {
+                                reload_launcher(&app, w);
+                                toast(&w.chrome, &format!("\u{201c}{}\u{201d} deleted, data folder too", name), true);
+                            }
+                            Err(e) => {
+                                reload_launcher(&app, w);
+                                toast(&w.chrome, &e, false);
+                            }
+                        }
                         break;
                     }
                 }
@@ -810,12 +838,15 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::NewTab(url)) => {
-                if let Some((wid, _)) = wins
+            Event::UserEvent(UserEvent::NewTab(hwnd, url)) => {
+                // the popup belongs to the window that owns the source tab;
+                // hwnd 0 (unknown) falls back to the first browser window
+                let owner = wins
                     .iter()
-                    .find(|(_, w)| !w.is_launcher)
-                    .map(|(k, _)| (*k, ()))
-                {
+                    .find(|(_, w)| !w.is_launcher && w.tab_index_by_hwnd(hwnd).is_some())
+                    .or_else(|| wins.iter().find(|(_, w)| !w.is_launcher))
+                    .map(|(k, _)| *k);
+                if let Some(wid) = owner {
                     if let Some(w) = wins.get_mut(&wid) {
                         w.pending_tab = Some(Some(url));
                     }
@@ -1055,14 +1086,16 @@ fn chrome_msg(
             let _ = proxy.send_event(UserEvent::Launch(name.to_string()));
         }
         "delete" => {
-            let name = str_of("name");
-            match jbl::delete_instance(app, name) {
-                Ok(()) => {
-                    reload_launcher(app, w);
-                    toast(&w.chrome, &format!("\u{1F5D1} \u{201c}{}\u{201d} deleted, data folder too", name), true);
-                }
-                Err(e) => toast(&w.chrome, &e, false),
-            }
+            // deleting the exe + wiping the profile's WebView2 cache can take
+            // seconds — same freeze class as create/setcolor, so it runs on a
+            // background thread and reports back via DeleteDone
+            let name = str_of("name").to_string();
+            let proxy_bg = proxy.clone();
+            let app2 = app.clone();
+            std::thread::spawn(move || {
+                let result = jbl::delete_instance(&app2, &name);
+                let _ = proxy_bg.send_event(UserEvent::DeleteDone(name, result));
+            });
         }
         "opendata" => {
             let name = str_of("name");
@@ -1145,7 +1178,7 @@ fn chrome_msg(
             match jbl::rename_instance(app, old, new, &icon_swapper) {
                 Ok(renamed) => {
                     reload_launcher(app, w);
-                    toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d} \u{1F389}", renamed), true);
+                    toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d}", renamed), true);
                 }
                 Err(e) => {
                     // reload regardless: a rejected name must visibly revert
@@ -1168,7 +1201,7 @@ fn chrome_msg(
                     color,
                     &icon_swapper,
                 ) {
-                    Ok(()) => UserEvent::CreateDone(name.clone(), color),
+                    Ok(()) => UserEvent::RecolorDone(name),
                     Err(e) => UserEvent::CreateFailed(e),
                 });
             });
@@ -1345,7 +1378,11 @@ fn chrome_msg(
             w.render_internal(app, ui::sitedata_page(app, &cookies), "Site Data");
         }
         "engine" => {
-            app.set_engine(str_of("engine"));
+            let engine = str_of("engine");
+            if !jbl::ENGINES.iter().any(|(id, _, _)| *id == engine) {
+                return;
+            }
+            app.set_engine(engine);
             if w.is_launcher {
                 reload_launcher(app, w);
             } else if w.tabs.get(w.active).map(|t| t.url.is_empty()).unwrap_or(false) {
@@ -1363,7 +1400,9 @@ fn chrome_msg(
                 eval(&w.chrome, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
                 return;
             }
-            let host = jbl::host_of(&format!("https://{}", host.trim_matches('/')));
+            // host_of handles bare hosts AND full URLs — prefixing https://
+            // unconditionally turned "https://x.com" into "https://https://…"
+            let host = jbl::host_of(str_of("host"));
             let host = if host.is_empty() { str_of("host").trim().to_string() } else { host };
             match encrypt_pw(pass) {
                 Ok(enc) => {
@@ -1519,8 +1558,9 @@ fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) 
 }
 
 /// Rebuild every browser tab so new webviews carry (or drop) the proxy.
-/// Old tabs are closed and reopened at their current URL; the VPN dock
-/// survives the rebuild (it never routes web traffic itself).
+/// Old tabs are closed and reopened at their current URL; internal pages
+/// (New Tab / Passwords / Settings / Site Data) are re-rendered by title —
+/// they have no URL to reopen. The active tab and the VPN dock survive.
 fn rebuild_all_tabs(
     vpn: &Arc<jbl::vpn::VpnService>,
     ctx: &mut WebContext,
@@ -1532,14 +1572,38 @@ fn rebuild_all_tabs(
         if w.is_launcher {
             continue;
         }
-        // snapshot the tab urls we keep
-        let urls: Vec<Option<String>> = w.tabs.iter().map(|t| {
-            if t.url.is_empty() { None } else { Some(t.url.clone()) }
-        }).collect();
+        // snapshot what each tab WAS (url + title identify internal pages)
+        let snap: Vec<(String, String)> = w
+            .tabs
+            .iter()
+            .map(|t| (t.url.clone(), t.title.clone()))
+            .collect();
+        let old_active = w.active;
         w.tabs.clear();
         w.active = 0;
-        for u in urls {
-            w.new_tab(ctx, app, u);
+        for (url, title) in snap {
+            if !url.is_empty() {
+                w.new_tab(ctx, app, Some(url));
+                continue;
+            }
+            w.new_tab(ctx, app, None);
+            // internal page: restore it by title instead of leaving New Tab
+            let page = match title.as_str() {
+                "Passwords" => Some(ui::vault_page(app)),
+                "Settings" => Some(ui::settings_page(app)),
+                "Site Data" => {
+                    let cookies = collect_cookies(w);
+                    Some(ui::sitedata_page(app, &cookies))
+                }
+                _ => None,
+            };
+            if let Some(html) = page {
+                w.render_internal(app, html, &title);
+            }
+        }
+        if !w.tabs.is_empty() {
+            w.active = old_active.min(w.tabs.len() - 1);
+            w.show_active();
         }
         // keep the dock where it was (state already re-rendered by caller)
         if let Some(d) = &w.vpn_dock {
@@ -1649,11 +1713,18 @@ fn tab_msg(
             return;
         }
         "engine" => {
-            app.set_engine(str_of("engine"));
+            let engine = str_of("engine");
+            if !jbl::ENGINES.iter().any(|(id, _, _)| *id == engine) {
+                return;
+            }
+            app.set_engine(engine);
             if let Some(w) = wins.get_mut(&wid) {
                 if let Some(tab) = w.tabs.get_mut(idx) {
                     let _ = tab.wv.load_html(&ui::newtab_page(app));
+                    tab.title = "New Tab".to_string();
+                    tab.url = String::new();
                 }
+                w.sync_tabs();
             }
             return;
         }
@@ -1940,15 +2011,22 @@ fn linux_vault_key() -> Result<([u8; 32], std::path::PathBuf), String> {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = std::env::var("JARBROWSER_HOME")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var("XDG_DATA_HOME").ok().map(std::path::PathBuf::from))
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-                .join(".local/share")
-        })
-        .join("jarbrowser");
+    // JARBROWSER_HOME IS the data root (fallback_root semantics) — appending
+    // "jarbrowser" to it put vault.key somewhere the rest of the app never
+    // looks. XDG_DATA_HOME is a base dir, so it gets the "jarbrowser" suffix.
+    let dir = if let Some(h) = std::env::var("JARBROWSER_HOME").ok().filter(|s| !s.is_empty()) {
+        std::path::PathBuf::from(h)
+    } else {
+        std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                    .join(".local/share")
+            })
+            .join("jarbrowser")
+    };
     let kpath = dir.join("vault.key");
     if let Ok(k) = fs::read(&kpath) {
         if k.len() == 32 {

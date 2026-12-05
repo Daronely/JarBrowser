@@ -46,7 +46,7 @@ async fn socks_client_roundtrip(port: u16, echo_port: u16, payload: &[u8]) -> Ve
     let mut r = [0u8; 2];
     s.read_exact(&mut r).await.unwrap();
     assert_eq!(r[0], 5);
-    let host = format!("127.0.0.1");
+    let host = "127.0.0.1".to_string();
     let mut req = vec![5u8, 1, 0, 3, host.len() as u8];
     req.extend_from_slice(host.as_bytes());
     req.extend_from_slice(&echo_port.to_be_bytes());
