@@ -275,8 +275,14 @@ pub async fn read_response<R: tokio::io::AsyncRead + Unpin>(
     }
 
     // ---- head: read until CRLFCRLF ----
+    // The per-byte timeout alone is not a bound: a slow-loris peer that sends
+    // one byte every few seconds would keep the task alive forever.
+    let head_deadline = std::time::Instant::now() + BODY_TIMEOUT;
     let mut head: Vec<u8> = Vec::with_capacity(1024);
     loop {
+        if std::time::Instant::now() > head_deadline {
+            return Err("response head timed out".into());
+        }
         let b = read!(1)?;
         head.extend_from_slice(&b);
         if head.len() > 64 * 1024 {

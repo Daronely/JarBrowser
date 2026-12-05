@@ -405,6 +405,7 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
     let mut reported_connect = false;
     let mut last_now = SmolInstant::from_millis(0);
     let mut wall = Instant::now();
+    let mut last_handshake = Instant::now();
     let mut handshake_tries = 0;
 
     'outer: loop {
@@ -485,7 +486,11 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
             }
             if !s.is_active() && !reported_connect {
                 // SYN never completed
-                *shared.error.lock().unwrap() = "tunnel connect failed".into();
+                *shared.error.lock().unwrap() = format!(
+                    "tunnel connect failed ({} handshake retr{})",
+                    handshake_tries,
+                    if handshake_tries == 1 { "y" } else { "ies" }
+                );
                 shared.closed.store(true, Ordering::Relaxed);
                 shared.wake_down();
                 break 'outer;
@@ -496,13 +501,10 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
         while let Some(ip_pkt) = q.pop_crypto() {
             if let TunnResult::WriteToNetwork(wg_pkt) = tunn.encapsulate(&ip_pkt, &mut net_buf) {
                 let _ = sock.send_to(wg_pkt, endpoint);
-                // after sending the first handshake, note it
-                handshake_tries += 1;
             }
         }
 
         // 5. read UDP (nonblocking) -> decapsulate -> to_iface
-        let mut saw_data = false;
         loop {
             match sock.recv_from(&mut net_buf) {
                 Ok((n, _)) => {
@@ -510,7 +512,6 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
                     match tunn.decapsulate(None, &net_buf[..n], &mut out) {
                         TunnResult::WriteToTunnelV4(t, _) | TunnResult::WriteToTunnelV6(t, _) => {
                             q.push_iface(t.to_vec());
-                            saw_data = true;
                         }
                         TunnResult::WriteToNetwork(w) => {
                             let _ = sock.send_to(w, endpoint);
@@ -518,29 +519,42 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
                         TunnResult::Done => {}
                         TunnResult::Err(_) => {}
                     }
+                    // boringtun: "should repeat the call with an empty
+                    // datagram until Done" — the packets queued while the
+                    // handshake was in flight (and the session's first
+                    // keepalive) only go out on those repeated calls. Without
+                    // them the SYN sat in the queue until the next frame.
+                    for _ in 0..8 {
+                        let mut out2 = [0u8; 65535];
+                        match tunn.decapsulate(None, &[], &mut out2) {
+                            TunnResult::WriteToNetwork(w) => {
+                                let _ = sock.send_to(w, endpoint);
+                            }
+                            TunnResult::WriteToTunnelV4(t, _)
+                            | TunnResult::WriteToTunnelV6(t, _) => {
+                                q.push_iface(t.to_vec());
+                            }
+                            _ => break,
+                        }
+                    }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break,
             }
         }
-        let _ = saw_data;
 
-        // 6. retransmit handshake if it hasn't landed (every ~2s, ~8 tries)
-        if !reported_connect {
-            let secs = handshake_tries / 50; // ~3ms per loop => ~150ms per 50
-            if secs >= 1 {
-                let mut out = [0u8; 65535];
-                // force a fresh handshake by queueing an empty packet
-                if let TunnResult::WriteToNetwork(w) = tunn.encapsulate(&[], &mut out) {
-                    let _ = sock.send_to(w, endpoint);
-                }
-                handshake_tries = 0;
+        // 6. retransmit the handshake until the session is up (every 2s).
+        //    The old counter only advanced when a DATA frame was encapsulated,
+        //    and a connect attempt produces exactly one (the SYN) — so a lost
+        //    handshake init was never retransmitted and the tunnel hung.
+        if !reported_connect && last_handshake.elapsed() >= Duration::from_secs(2) {
+            last_handshake = Instant::now();
+            handshake_tries += 1;
+            let mut out = [0u8; 65535];
+            // an empty packet asks boringtun for a fresh initiation
+            if let TunnResult::WriteToNetwork(w) = tunn.encapsulate(&[], &mut out) {
+                let _ = sock.send_to(w, endpoint);
             }
-        }
-
-        // 7. timeout the whole connect attempt
-        if !reported_connect && wall.elapsed() > Duration::ZERO {
-            // use wall-clock timeout via loop iterations
         }
 
         // gentle idle so we don't spin the core

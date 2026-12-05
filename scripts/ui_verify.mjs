@@ -231,6 +231,21 @@ const shot = async (p, name) => {
   check('launcher: caption buttons exist', geo.wmin && geo.wmax && geo.wclose);
   check('launcher: the README logo is used', geo.hasLogo && geo.headerLogo && geo.logoSrc.startsWith('data:image/png'), JSON.stringify(geo));
   check('launcher: jars are listed', geo.cards > 0);
+  const glass = await p.evaluate(() => {
+    const c = document.querySelector('.card');
+    const nav = document.querySelector('nav.sections');
+    const cs = (e) => (e ? getComputedStyle(e) : null);
+    const cf = cs(c), nf = cs(nav);
+    return {
+      cardBlur: cf ? (cf.backdropFilter || cf.webkitBackdropFilter || '') : '',
+      navBlur: nf ? (nf.backdropFilter || nf.webkitBackdropFilter || '') : '',
+      cardRadius: cf ? cf.borderRadius : '',
+      cardTransition: cf ? cf.transitionProperty : '',
+    };
+  });
+  check('launcher: cards are glass (backdrop blur)', glass.cardBlur.includes('blur'), JSON.stringify(glass));
+  check('launcher: the section nav is glass', glass.navBlur.includes('blur'), JSON.stringify(glass));
+  check('launcher: cards animate', glass.cardTransition.includes('transform'), JSON.stringify(glass));
   await p.evaluate(() => document.getElementById('wclose').click());
   check('launcher: close sends winclose', (await cmds(p)).includes('winclose'));
   await shot(p, 'launcher');

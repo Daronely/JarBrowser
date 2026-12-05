@@ -840,6 +840,12 @@ pub fn host_of(url: &str) -> String {
         .or_else(|| u.strip_prefix("https:"))
         .or_else(|| u.strip_prefix("http:"))
         .unwrap_or(u);
+    // drop any userinfo: "https://user:pw@host/x" used to yield "user", so the
+    // vault/history/site stats were keyed by the wrong name
+    let u = match u.rfind('@') {
+        Some(i) => &u[i + 1..],
+        None => u,
+    };
     let host = u.split(['/', ':', '?', '#']).next().unwrap_or("");
     host.trim_start_matches("www.").to_lowercase()
 }
@@ -1400,6 +1406,7 @@ mod tests {
 
     #[test]
     fn host_extraction() {
+        assert_eq!(host_of("https://user:pw@example.com/x"), "example.com");
         assert_eq!(host_of("https://www.example.com/x?y=1"), "example.com");
         assert_eq!(host_of("http://Example.org:8080/"), "example.org");
         assert_eq!(host_of("https://mail.google.com/u/0/#inbox"), "mail.google.com");

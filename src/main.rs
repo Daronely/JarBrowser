@@ -352,6 +352,7 @@ impl Win {
             Err(e) => {
                 // a failed tab must not kill the whole browser
                 eprintln!("[jarbrowser] tab webview failed: {}", e);
+                toast(&self.chrome, &format!("This tab could not open: {}", e), false);
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -637,13 +638,18 @@ fn main() {
                 std::env::set_var(k, "1");
             }
         }
-        // prefer X11 (Wayland's gtk webkit path is the flaky one on Ubuntu
-        // 24+) — but ONLY when there is no Wayland session: forcing x11 on a
-        // Wayland-only machine meant the app could not start at all
-        if std::env::var_os("GDK_BACKEND").is_none()
-            && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        {
+        // wry's WebKitGTK backend is X11-only: every webview is an X11 child
+        // window (`build_as_child` returns UnsupportedWindowHandle on Wayland),
+        // so the app could not even create its chrome strip on a Wayland
+        // session. Always run on X11 — under XWayland when the session is
+        // Wayland — unless the user explicitly picked a backend.
+        if std::env::var_os("GDK_BACKEND").is_none() {
             std::env::set_var("GDK_BACKEND", "x11");
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                eprintln!(
+                    "[jarbrowser] Wayland session detected — running on X11 (XWayland), which the WebKitGTK webviews require"
+                );
+            }
         }
     }
 
@@ -1394,8 +1400,8 @@ fn open_browser(
 
     let b = WebViewBuilder::new_with_web_context(ctx)
         .with_bounds(Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(1220.0, CHROME_H).into(),
+            position: LogicalPosition::new(GUTTER, GUTTER).into(),
+            size: LogicalSize::new(1220.0 - 2.0 * GUTTER, CHROME_H - GUTTER).into(),
         })
         .with_html(ui::chrome_page(app))
         .with_initialization_script(ui::user_js())
@@ -2579,6 +2585,9 @@ fn tab_msg(
                     jbl::Target::Search(q) => jbl::search_url(&app.engine(), &q),
                 };
                 if let Some(w) = wins.get_mut(&wid) {
+                    // a network reply for the query we just left must not
+                    // re-open the dropdown over the page we navigated to
+                    w.suggest_q.clear();
                     if let Some(tab) = w.tabs.get_mut(idx) {
                         let _ = tab.wv.load_url(&url);
                         tab.url = url;

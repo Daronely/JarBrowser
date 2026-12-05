@@ -250,13 +250,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
                 // the stream (copy_bidirectional stops on EOF both ways)
                 self.rstate = ReadState::Closed;
             }
-            9 => {
-                // ping: swallow the payload, then queue an echo pong
-                self.rstate = ReadState::Control { remaining: len as usize, ping: true, collected: Vec::new() };
-            }
-            10 => {
-                // unsolicited pong: swallow silently
-                self.rstate = ReadState::Control { remaining: len as usize, ping: false, collected: Vec::new() };
+            9 | 10 => {
+                // ping (echo it back) / unsolicited pong (drop it). RFC 6455
+                // caps control frames at 125 bytes; without the cap a hostile
+                // peer could make us buffer a 16 MB "ping".
+                if len > 125 {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "ws: oversized control frame",
+                    )));
+                }
+                self.rstate = ReadState::Control {
+                    remaining: len as usize,
+                    ping: opcode == 9,
+                    collected: Vec::new(),
+                };
             }
             0..=2 => {
                 // text / binary / continuation all carry tunnel data;
