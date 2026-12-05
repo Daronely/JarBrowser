@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "3.10.0"
+version = "3.10.1"
 edition = "2021"
 description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"

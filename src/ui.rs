@@ -165,6 +165,7 @@ pub fn shell(title: &str, accent: &str, extra: &str) -> String {
   --input-bg:#ffffff; --input-line:#d8ddec;
   --btn-line:#d4dbe9; --btn-hover:#f0f3fa;
   --row-bg:#fbfcfe; --glyph-bg:#EEF1F7; --glyph-ink:{a_tint};
+  --bg-veil:rgba(248,250,253,.88);
   --radius:14px;
 }}
 * {{ box-sizing:border-box; }}
@@ -227,6 +228,7 @@ pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
   --input-bg:#12161f; --input-line:#202836;
   --btn-line:#262f3e; --btn-hover:#1a2130;
   --row-bg:#131924; --glyph-bg:#1a2130; --glyph-ink:{a_tint};
+  --bg-veil:rgba(13,17,23,.88);
   --radius:16px;
 }}
 * {{ box-sizing:border-box; }}
@@ -386,10 +388,12 @@ header .grow { flex:1; }
 /* ---------- jar card ---------- */
 .card { position:relative; border-radius:20px; padding:20px 20px 18px; cursor:default; overflow:hidden;
   background:linear-gradient(165deg, rgba(255,255,255,.05), rgba(255,255,255,.016));
-  border:1px solid #1b2230; backdrop-filter:blur(6px);
+  border:1px solid #1b2230;
+  -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
   transition:transform .18s cubic-bezier(.2,.8,.3,1), border-color .18s, box-shadow .18s; }
 .card:hover { transform:translateY(-5px); border-color:var(--VARC);
   box-shadow:0 18px 44px -18px rgba(0,0,0,.75), 0 0 0 1px var(--VARC); }
+.card:active { transform:translateY(-2px) scale(.995); }
 .card .halo { position:absolute; top:-70px; right:-80px; width:230px; height:230px; border-radius:50%;
   background:radial-gradient(closest-side, VARC5, transparent); opacity:.6; transition:opacity .2s; }
 .card:hover .halo { opacity:.95; }
@@ -1300,7 +1304,6 @@ pub fn vault_page(app: &jbl::App) -> String {
 #addform { margin:12px 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
   background:var(--soft); display:none; }
 #addform.open { display:block; box-shadow:0 6px 18px rgba(23,32,56,.08); }
-#af-err { color:#c0392b; }
 .af-row { display:flex; align-items:center; gap:10px; margin:7px 0; }
 .af-row label { width:88px; color:var(--sub); font-size:.82rem; font-weight:600; }
 .af-row input { flex:1; font:inherit; padding:8px 11px; border:1px solid var(--line); border-radius:9px; }
@@ -1732,13 +1735,18 @@ pub fn history_page(app: &jbl::App) -> String {
 .head {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }}
 .head h1 {{ font-size:21px; display:flex; align-items:center; gap:11px; }}
 .head h1 svg {{ color:var(--jb); }}
+html {{ scroll-behavior:smooth; }}
+body {{ scrollbar-width:thin; }}
+.day {{ display:flex; align-items:baseline; gap:9px; margin:22px 2px 8px; color:var(--sub);
+  font-size:.72rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
+  position:sticky; top:0; padding:6px 0; z-index:2;
+  background:var(--bg-veil);
+  -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }}
 #filter {{ width:100%; font:inherit; font-size:13.5px; padding:11px 17px; margin-bottom:6px;
   border:1.5px solid var(--input-line); border-radius:12px; outline:none; background:var(--input-bg);
   color:var(--ink); transition:border-color .13s, box-shadow .13s; }}
 #filter:focus {{ border-color:var(--jb); box-shadow:0 0 0 4px {a_foc}; }}
-.day {{ display:flex; align-items:baseline; gap:9px; margin:22px 2px 8px; color:var(--sub);
-  font-size:.72rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
-  position:sticky; top:0; background:var(--bg); padding:6px 0; z-index:2; }}
+
 .day .cnt {{ font-weight:500; letter-spacing:0; text-transform:none; opacity:.7; }}
 .hrow {{ display:flex; align-items:center; gap:14px; width:100%; text-align:left; padding:11px 14px;
   border:1px solid var(--line); border-radius:13px; margin-bottom:8px; background:var(--row-bg);
@@ -2199,6 +2207,54 @@ pub const USER_JS: &str = r##"
 })();
 "##;
 
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    /// days since unix epoch -> civil date, verified against Python's
+    /// datetime (the history page's day grouping depends on it)
+    #[test]
+    fn civil_dates_are_exact() {
+        // verified against Python's datetime (date(1970,1,1) + timedelta)
+        let cases = [
+            (0i64, (1970i64, 1u32, 1u32)),
+            (11_016, (2000, 2, 29)), // leap day
+            (11_017, (2000, 3, 1)),
+            (18_541, (2020, 10, 6)),
+            (18_542, (2020, 10, 7)),
+            (20_000, (2024, 10, 4)),
+            (20_748, (2026, 10, 22)),
+            (20_792, (2026, 12, 5)), // this release's date
+        ];
+        for (days, want) in cases {
+            assert_eq!(civil_from_days(days), want, "days={}", days);
+        }
+    }
+
+    #[test]
+    fn day_labels_bucket_correctly() {
+        let now = jbl::now();
+        let today = now - 60; // a minute ago
+        let yesterday = now - 90_000; // ~25h
+        assert_eq!(day_label(today), "Today");
+        assert_eq!(day_label(yesterday), "Yesterday");
+        // 5 days ago -> a weekday name
+        let d5 = now - 5 * 86400;
+        assert!(WEEKDAYS.contains(&day_label(d5).as_str()), "{}", day_label(d5));
+        // a year back -> a "Month D, YYYY" label
+        let old = now - 400 * 86400;
+        assert!(day_label(old).contains(','), "{}", day_label(old));
+    }
+
+    #[test]
+    fn when_h_relative_labels() {
+        let now = jbl::now();
+        assert_eq!(when_h(now - 30), "just now");
+        assert_eq!(when_h(now - 300), "5m ago");
+        assert_eq!(when_h(now - 3 * 3600), "3h ago");
+    }
+}
+
 // ---------------------------------------------------------------- dev: page dump (tests)
 
 /// Dev/test hook: when JARB_DUMP_PAGES is set, write all internal pages to
@@ -2322,6 +2378,10 @@ mod dump_tests {
                 super::history_page(&a)
             }),
         ];
+        // the dark clones above WRITE theme=dark into the sandbox profile's
+        // config.json — restore light or the NEXT run of this test would
+        // render every "light" page dark (set_theme persists, reads are fresh)
+        browser_app.set_theme("light");
         for (name, html) in pages {
             // embed USER_JS into the dumped page: in the real app it arrives
             // via wry's with_initialization_script (document-start); the

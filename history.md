@@ -6,6 +6,41 @@
 
 ---
 
+## v3.10.1 — The polish & artwork release
+
+**New brand art (made by the project's owner), a dump-test state leak fixed,
+and one more liquid pass.**
+
+### Artwork
+- New **launcher logo** (neon glass jar with browser windows + globe, by the
+  project owner) at the top of the README.
+- New **per-language banners**: English ("Infinite Browsing, Reimagined")
+  as the hero, plus Chinese and Russian banners in their sections. The
+  Farsi banner keeps its previous design per the owner's instruction.
+  Banners optimized to ~240KB progressive JPEG (from 1.9MB PNGs) — text
+  verified crisp after compression.
+
+### Fixes
+- **Dump-pipeline state leak:** the dark-theme dump variants wrote
+  `theme=dark` into the shared sandbox profile, so the next test run
+  rendered every "light" page dark. The dump now restores the light theme
+  after rendering; two consecutive runs verified identical output.
+- Duplicate `#af-err` CSS rule in the vault page removed.
+- History date math now unit-tested against Python's `datetime` (epoch,
+  leap day, century edge, this release's date).
+
+### Polish
+- History day headers scroll under a glassy veil (`backdrop-filter:blur`
+  + `--bg-veil` token in both shells); smooth scrolling + thin scrollbars.
+- Launcher jar cards: `-webkit-backdrop-filter` prefix (older WebKitGTK)
+  and a tactile press state; the fresh-jar pulse unchanged.
+
+### Quality
+- 51 unit + 4 E2E tests green, clippy 0, UI matrix 56/56, zero console
+  errors; README link/anchor byte-check: 37 images, all resolve.
+
+---
+
 ## v3.10.0 — The browsing release: subscriptions, history, dark mode, suggestions
 
 **The user asked for five things and a polish pass: VPN subscriptions

@@ -1,9 +1,11 @@
 <div align="center">
 
 <a id="english"></a>
-<img src="docs/brands/hero.png" alt="JarBrowser — one binary, infinite isolated browsers" width="880"/>
+<img src="docs/brands/launcher-logo.png" alt="JarBrowser" width="132"/>
 
 # 🫙 JarBrowser
+
+<img src="docs/brands/banner-en.jpg" alt="JarBrowser — Infinite Browsing, Reimagined. One executable, infinite browsers." width="880"/>
 
 **One binary. Infinite isolated browsers. A built-in userspace VPN. No install, no admin rights.**
 
@@ -14,7 +16,7 @@
 
 `Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
 
-**🆕 v3.10.0 — the browsing release:** VPN **subscriptions** (paste your sub URL, every config imports; `type=ws` links finally dial), a real **History page** (`Ctrl+H`, per-jar, searchable), **dark mode** for every jar's pages (moon in the toolbar), omnibox **search suggestions** (history + engine autocomplete), and the launcher now shows a fresh jar the instant it's sealed. [Release notes →](../../releases/latest)
+**🆕 v3.10 — the browsing release:** VPN **subscriptions** (paste your sub URL, every config imports; `type=ws` links finally dial), a real **History page** (`Ctrl+H`, per-jar, searchable), **dark mode** for every jar's pages (moon in the toolbar), omnibox **search suggestions** (history + engine autocomplete), and the launcher now shows a fresh jar the instant it's sealed. Fresh artwork throughout: a neon-glass launcher logo and per-language banners. [Release notes →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
@@ -135,7 +137,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -256,7 +258,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 
@@ -287,7 +289,7 @@ MIT — do whatever, no warranty.
 <div align="center">
 
 <a id="chinese"></a>
-<img src="docs/brands/logo-zh.png" alt="罐子浏览器" width="720"/>
+<img src="docs/brands/banner-zh.jpg" alt="JarBrowser — 一个可执行文件 · 无数浏览器" width="720"/>
 
 # 罐子浏览器
 
@@ -333,7 +335,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -364,7 +366,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 <div align="center">
 
 <a id="russian"></a>
-<img src="docs/brands/logo-ru.png" alt="JarBrowser" width="720"/>
+<img src="docs/brands/banner-ru.jpg" alt="JarBrowser — Один файл. Бесконечные браузеры." width="720"/>
 
 # JarBrowser
 
@@ -410,7 +412,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | ОС | Как |
 |---|---|
 | **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest) — положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня, ничего не ломается.
 
@@ -438,5 +440,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.10.0 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v3.10.1 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>

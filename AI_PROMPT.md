@@ -26,6 +26,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 3.10.1 | **Polish & artwork**: owner-made launcher logo + EN/ZH/RU banners in the README (FA keeps its old banner per the owner; banners as ~240KB progressive JPEG, text verified crisp), dump-test theme-leak fix (dark variants wrote theme=dark into the sandbox profile — light pages rendered dark on the NEXT run; restore light after rendering), history day-header glass veil (`--bg-veil` token in both shells), webkit blur prefix + card press state, civil-date unit tests, duplicate vault CSS rule removed |
 | 3.10.0 | **The browsing release**: VPN **subscriptions** (`vpnsub` — fetch (through the tunnel when up) + base64/plain decode + import with dedupe, `vpn_sub_url` in settings), VLESS/Trojan **ws transport** (RFC6455 client codec in `vpn/ws.rs`, masked frames, ping/pong, close=EOF; E2E vless-ws roundtrip), a tiny async **HTTP(S) client** (`vpn/httpget.rs` — Content-Length/chunked/EOF bodies, redirects, via-SOCKS; also powers suggestions), **per-jar history** (`history.json`, Ctrl+H + toolbar clock + newtab button, day-grouped page, clear), **dark mode per jar** (theme in config.json, moon/sun in toolbar, themed tokens in both shells), **omnibox suggestions** (debounced `suggest` IPC; history + engine autocomplete; the DROPDOWN renders in the active tab webview because the chrome strip is 96px and clips), fresh-jar reload embedded in the page (`reload_launcher(fresh)`) + a 2s shelf watcher so the launcher lists new jars without focus, tab close-button hover centering (display:flex not block) |
 
 | 3.9.4 | **The stealth-bug hunt**: USER_JS `bind()` double-registration (every launcher click fired N duplicate IPC messages, compounding after every secload/VPN refresh — and it broke the two-step delete confirm), chrome toolbar dead-clicks on SVG icons (closest-button resolution), `ScaleFactorChanged` handling (mixed-DPI monitors kept the old scale), `BeginUpdateResourceW` merge mode (restamped jars keep their version block + manifest), ip:port omnibox classification, launcher card badges without `App::init` (UI-thread disk churn), `vpndelete` two-step confirm, newtab VPN button opens-not-toggles, Ctrl+Enter connect, tab-strip wheel scroll, dump pipeline now embeds USER_JS (headless UI matrix works again), README link/anchor repairs (FA/ZH/RU history links, language navs) + What's-new teaser |
@@ -191,6 +192,14 @@ because it does:
   panels): `vpnsub` and `suggest` fetch via `http_get_via_socks` whenever
   a tunnel is connected — never silently fall back to direct (a routing
   surprise is worse than an honest error).
+- **Dump tests must leave no state behind**: `set_theme` (and every other
+  config-writer) PERSISTS to the sandbox profile; a dark-variant dump
+  leaked `theme=dark` into every "light" page of the next run. Any test
+  that mutates persisted state restores it before finishing.
+- **Brand assets are optimized on the way in**: owner-supplied PNG
+  banners land as ~240KB progressive JPEG (1280 wide), logos as ≤512px
+  PNG — the repo's asset profile stays in the tens-of-KB range and the
+  README loads fast. Always VLM-check that text survives compression.
 
 ## New invariants since v3.9.4
 
@@ -410,8 +419,11 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 
 ## Ideas backlog (parked, not rejected)
 
-- VMess full transport (ws/grpc) — parser exists, dialer returns a clear
-  "not supported yet" error today.
+- VMess dialing (the parser + ws transport landed in 3.10.0; only the
+  protocol encode/decode is missing).
+- VLESS REALITY (security=reality parses but will NOT connect — needs a
+  uTLS-style fingerprinted ClientHello).
+- ss:// (Shadowsocks) parsing + AEAD ciphers.
 - UDP forwarding (QUIC) through the SOCKS5 UDP_ASSOCIATE path — webviews
   currently fall back to TCP for HTTP/2.
 - Per-tab VPN toggle (route only some tabs through the tunnel).
@@ -424,9 +436,10 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
   this in the launcher UI ("this jar has a VPN configured").
 - Bookmark manager + reading list.
 - Per-jar favicon cache on the newtab grid.
-- Themes per jar (light/dark chrome per profile color).
-- Toolbar "history" button + a real history page (per-jar history exists as
-  sites.json visits — needs UI).
+- Light-theme chrome / accent-tinted chrome (dark mode per jar shipped in
+  3.10.0; the browser chrome strip itself is always dark today).
+- History page: date-range jump, per-day collapse, "most visited" view
+  (per-jar history + Ctrl+H + toolbar clock shipped in 3.10.0).
 
 ## Hand-off notes from the v3.10.0 session (read this second)
 
