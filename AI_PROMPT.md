@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.9.120 | **Linux can browse again.** v4.9.119 handed the new local proxy to every webview on every platform, and WebKitGTK cancels every page load when a proxy is configured — Linux got a browser that showed the URL and nothing else. `proxy_config()` is now Windows-only, the listener still runs, and a Linux connect says the tunnel is up but the window browses directly. See history.md for the probe table (socks5 / http / env-var proxy all blank, proxy never dialled) and the cache-busting rule. |
 | 4.9.119 | **The liquid release** — a frameless window with our own caption row (brand · tabs · `+` · drag · min/max/close), real site favicons in the tabs, a liquid-glass UI pass, the theme switch moved into Settings, and `Jar.exe <url>` to open a link in a jar. The big fix: **every webview must be built with the SAME proxy options** — the "VPN on → white page, no new tab" bug was WebView2 refusing a second environment for the same user-data folder with different `--proxy-server` args. There is now ONE local proxy per process (bound before the first webview) whose route is switched internally, so a connect/disconnect never rebuilds a tab. Linux gets its HTTP front-end (WebKitGTK cancels loads on a `socks5://` proxy), plus WireGuard handshake retransmit, boringtun queue flush, WS control-frame cap, `e.code` hotkeys, dark-theme form colors, favicons. See history.md. |
 | 4.4.104 | **The second pass** — a fresh review of 4.4.82 found 22 more defects, several caused by the first pass: the "act on the sending tab" wrapper undid Ctrl+Tab / Ctrl+W, `suggest` in the web-page allow-list leaked the jar's history, pages could forge hotkeys, the dock swallowed shortcuts, the new probe made working configs fail, the badge files in the shelf fingerprint reloaded the launcher on every page load, WG endpoints blocked the UI thread on DNS. All fixed; see history.md. |
 | 4.4.82 | **The hardening release** — 82 fixes + 4 features. The launcher's VPN manager was entirely dead (innerHTML never runs scripts), every VPN state change rebuilt every tab, keyboard shortcuts were dead while a page had focus, the .deb could not create jars (read-only /usr/bin), a hostile page could drive privileged IPC, VLESS domain targets used the wrong address-type bytes, WireGuard could never pass its own probe and leaked a pump thread per connection, VPN stats were always zero. New: traffic sparkline, per-config details + copy link, most-visited tiles, accent-aware contrast. See history.md for the numbered list. |
@@ -184,11 +185,21 @@ because it does:
   `Route::Direct` / `Route::Tunnel` is a value the accept loops read per
   connection. Connect/disconnect therefore never touches a webview (no page
   reload, no tab rebuild) and can never break tab creation.
-- **Linux must use the HTTP front-end.** WebKitGTK *cancels every page load*
-  when handed a `socks5://` proxy URI (verified under Xvfb: the tab title
-  arrives, the body never paints). `ProxyConfig::Http` + the inbound's
-  `serve_http` (CONNECT + absolute-URI GET) is what Linux gets; SOCKS5 stays
-  for Windows/Chromium (no DNS leak).
+- **NEVER give a Linux webview a proxy — it breaks browsing completely.**
+  WebKitGTK cancels *every* page load the moment any proxy is configured: the
+  load dies before a socket to the proxy is even opened. Verified with wry's
+  `ProxyConfig::Socks5`, wry's `ProxyConfig::Http`, libsoup's `http_proxy` /
+  `https_proxy` env vars, with and without a D-Bus session — all blank pages,
+  no proxy connection, no origin request (v4.9.119 shipped this bug; v4.9.120
+  fixed it). So `proxy_config()` is applied on **Windows only**
+  (`vpn_routes_webviews()`), the local listener still runs everywhere, and a
+  connect on Linux toasts that the tunnel is up but the window browses
+  directly. Do not "helpfully" re-enable it: a Linux user would get a browser
+  that cannot open a page.
+- **When you verify a page load, bust the cache.** A cached render looks
+  exactly like a working load — that is how the broken Linux proxy shipped.
+  Use a unique query string (`?cb=$RANDOM`) and check the ORIGIN's access log,
+  not just the screenshot.
 - **The window is frameless: the parent window must stay visible around the
   webviews.** A child webview swallows the mouse, so the OS hit-test never
   reaches the parent; the 6 px `GUTTER` is where resizing happens (and it is
@@ -651,12 +662,19 @@ general bug hunt):
    (`scripts/test_window_linux.sh`: maximize / restore / drag / left+bottom
    edge resize / minimize / close all pass), and the page load path through
    the local proxy was confirmed against a local HTTP server.
-5. **UI verification is two scripts now**: `ui_matrix.mjs` (92 checks, the
+5. **The page-load probe that caught the Linux bug** — keep it around:
+   run the app under Xvfb against an origin server on a NON-loopback address
+   (WebKit bypasses proxies for 127.0.0.1), with a cache-busting URL, then
+   check the origin's access log and the proxy's `[proxy]` trace:
+   `JARB_DEBUG_PROXY=1` prints every dial; `JARB_NO_PROXY=1` gives the direct
+   baseline. Kill every stale instance first — the app is single-instance per
+   jar, and a leftover window makes a probe look like a failure.
+6. **UI verification is two scripts now**: `ui_matrix.mjs` (92 checks, the
    old regression bar) and `ui_verify.mjs` (42 checks for the window, the
    favicons, the key mapping, the theme and the glass). Both need
    `PW_CHROME=/path/to/chrome` when the bundled Chromium is missing, and the
    launch flags `--headless=new --no-sandbox --disable-gpu`.
-6. **Windows was cross-verified for real** on this machine:
+7. **Windows was cross-verified for real** on this machine:
    `cargo clippy --target x86_64-pc-windows-gnu --all-targets` is clean and
    `cargo build --release --target x86_64-pc-windows-gnu` links a working
    3.6 MB `jarbrowser.exe` (FileVersion 4.9.119.0, launcher icon in `.rsrc`).
@@ -673,9 +691,11 @@ general bug hunt):
 - **UDP / QUIC** through the tunnel is not supported (HTTP/3 falls back).
 - **WireGuard DNS resolves out of tunnel** (the `DNS =` field is parsed and
   unused).
-- **Linux VPN routing depends on WebKitGTK honouring the proxy setting** —
-  in this sandbox it did NOT (traffic went direct and the page still loaded),
-  so verify on a real desktop before claiming the Linux tunnel works.
+- **Linux VPN routing does not work, and cannot be made to work with a
+  webview proxy** (see the invariant above): WebKitGTK cancels the load
+  before it ever contacts the proxy. If someone wants Linux routing, the
+  options are a real TUN device, or intercepting at the GTK/webkit level —
+  not `ProxyConfig`. Until then Linux windows browse directly and say so.
 - **History / site stats are still written on the UI thread** per navigation.
 - The ideas backlog is still valid (bookmarks, per-tab VPN, kill-switch,
   split tunneling, light-theme chrome, per-jar favicons for the newtab grid).

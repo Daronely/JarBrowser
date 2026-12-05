@@ -6,6 +6,46 @@
 
 ---
 
+## v4.9.120 — Linux can browse again (the proxy that WebKitGTK refuses)
+
+**One fix, and it is a bad one to have shipped: on Linux, v4.9.119 could not
+open a single page.** The new always-on local proxy was handed to every
+webview on every platform, and WebKitGTK cancels *every* page load the moment
+any proxy is configured — so a Linux user got a browser that showed the URL
+and nothing else.
+
+1. **Linux windows no longer get a webview proxy at all.** The local listener
+   still runs (the VPN engine, its stats and the dock are unchanged), but
+   `proxy_config()` is only applied on Windows. Linux browses directly.
+2. **A connect on Linux now says so out loud** instead of pretending to route:
+   "Tunnel is up, but Linux WebKitGTK cancels page loads when a proxy is set —
+   this window still browses directly."
+
+**How it was found (and why the HTTP front-end was not the answer):** three
+clean runs under Xvfb against a local origin server on a non-loopback address,
+each from a fresh process:
+
+| configuration | origin request | proxy contacted | page |
+|---|---|---|---|
+| `JARB_NO_PROXY=1` (direct) | yes | – | renders |
+| wry `ProxyConfig::Socks5` (v4.4 behaviour) | no | no | blank |
+| wry `ProxyConfig::Http` (v4.9.119) | no | no | blank |
+| `http_proxy` / `https_proxy` env (libsoup) | no | no | blank |
+
+The proxy is never even dialled — the load dies inside WebKitGTK before any
+socket is opened, with *both* schemes and with libsoup's own env-var resolver,
+with and without a D-Bus session. An earlier "it works" reading was a cached
+render; a cache-busted URL proved it. The startup log now states this, the
+README's Linux FAQ says it plainly in all four languages, and the v4.9.119
+release notes were corrected.
+
+**Quality:** 78 unit + 4 E2E green, clippy 0 warnings on Linux *and* for the
+Windows target, 92-check UI matrix + 42-check verify suite green, and the
+Linux window was re-driven end to end (fresh, cache-busted page load
+verified against a real origin server).
+
+---
+
 ## v4.9.119 — the liquid release: your own window, real favicons, and a VPN that stops breaking tabs
 
 **The owner asked for eleven specific things. All eleven are in. The one that
@@ -30,8 +70,10 @@ previous minor (4 → 9), 15 fixes on top of patch 104 (→ 119).
    survive a connect, a disconnect and a failed attempt.
 3. **The Linux VPN never worked** — WebKitGTK *cancels every page load* when
    it is handed a `socks5://` proxy URI (verified under Xvfb: the tab title
-   arrives and the body never paints). Linux now gets an **HTTP-proxy
-   front-end** on the same route; Windows keeps SOCKS5 (no DNS leak).
+   arrives and the body never paints). This release added an **HTTP-proxy
+   front-end** on the same route for Linux (Windows keeps SOCKS5, no DNS
+   leak) — **which turned out not to be enough**: see v4.9.120, where the
+   Linux webviews had to stop using the proxy altogether.
 4. **A tab that fails to build says so** instead of vanishing (it used to be
    a line in `crash.log`).
 5. **The chrome strip's initial bounds** were outside the new resize gutters

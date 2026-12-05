@@ -569,6 +569,12 @@ fn set_local_proxy(ep: Option<(String, String, bool)>) {
 
 /// The proxy configuration every webview must be built with (identical for
 /// the launcher, the chrome strip, every tab and the VPN dock).
+/// Does a tunnel actually carry this window's traffic? Only where the webview
+/// engine accepts a proxy: WebView2 does, WebKitGTK cancels every load.
+fn vpn_routes_webviews() -> bool {
+    cfg!(windows)
+}
+
 fn proxy_config() -> Option<ProxyConfig> {
     LOCAL_PROXY.with(|c| {
         c.borrow().clone().map(|(host, port, socks)| {
@@ -790,18 +796,32 @@ fn main() {
     } {
         Ok((socks_port, http_port)) => {
             // Windows/Chromium gets the SOCKS5 front-end (hostnames are
-            // resolved by the proxy — no DNS leak). WebKitGTK CANCELS every
-            // page load when handed a socks5:// proxy URI, so Linux gets the
-            // HTTP front-end instead; both speak to the same route.
-            let socks = cfg!(windows);
-            let port = if socks { socks_port } else { http_port };
-            set_local_proxy(Some(("127.0.0.1".to_string(), port.to_string(), socks)));
-            app.log(&format!(
-                "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use {})",
-                socks_port,
-                http_port,
-                if socks { "socks5" } else { "http" }
-            ));
+            // resolved by the proxy — no DNS leak).
+            //
+            // Linux/WebKitGTK gets NO webview proxy at all: WebKitGTK cancels
+            // every page load as soon as ANY proxy is configured (verified
+            // against both wry's custom proxy settings and libsoup's
+            // http_proxy env var — the load dies before the proxy is even
+            // contacted, with either socks5:// or http://). Handing it a proxy
+            // would leave a Linux user with a browser that cannot open a
+            // single page. So the listener still runs (the VPN engine, its
+            // stats and the dock all work) but the webviews browse direct,
+            // and a connect says so out loud (see `vpn_routes_webviews`).
+            if cfg!(windows) {
+                set_local_proxy(Some(("127.0.0.1".to_string(), socks_port.to_string(), true)));
+                app.log(&format!(
+                    "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use socks5)",
+                    socks_port, http_port
+                ));
+            } else {
+                set_local_proxy(None);
+                app.log(&format!(
+                    "local proxy listening on 127.0.0.1:{} / {} but NOT used by the webviews: \
+                     WebKitGTK cancels every page load when a proxy is configured, so Linux \
+                     browsing is direct (VPN routing is Windows-only for now)",
+                    socks_port, http_port
+                ));
+            }
         }
         Err(e) => {
             // no proxy at all: every webview is still created with identical
@@ -1708,6 +1728,14 @@ fn chrome_msg(
                     } else {
                         refresh_dock(app, vpn, w);
                     }
+                    if !vpn_routes_webviews() {
+                        toast(
+                            &w.chrome,
+                            "Tunnel is up, but Linux WebKitGTK cancels page loads when a proxy \
+                             is set — this window still browses directly.",
+                            false,
+                        );
+                    }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -1744,6 +1772,14 @@ fn chrome_msg(
             }
             match vpn.connect(&raw, vpn_rt.handle().clone()) {
                 Ok(()) => {
+                    if !vpn_routes_webviews() {
+                        toast(
+                            &w.chrome,
+                            "Tunnel is up, but Linux WebKitGTK cancels page loads when a proxy \
+                             is set — this window still browses directly.",
+                            false,
+                        );
+                    }
                     if w.is_launcher {
                         refresh_launcher_vpn(app, vpn, w);
                     } else {
