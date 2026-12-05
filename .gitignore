@@ -4,4 +4,3 @@ dist_deb/
 linux-root/
 *.deb
 !Cargo.lock
-C:\JarBrowser/

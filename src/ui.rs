@@ -202,6 +202,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
 
 pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
     let a_sel = rgba_of(accent, 0.40);
+    let a_ring = rgba_of(accent, 0.16);
     #[allow(unused_variables)]
     let a_glow = rgba_of(accent, 0.07);
     format!(
@@ -209,7 +210,8 @@ pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
 <style>
 @font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
 :root {{ --focus: #1a6fee;
-  --jb:{a}; --ink:#e6edf3; --sub:#8b98ab; --line:#1e2530; --bg:#0d1117; --card:#11161f;
+  --jb:{a}; --jb-ring:{a_ring};
+  --ink:#e6edf3; --sub:#8b98ab; --line:#1e2530; --bg:#0d1117; --card:#11161f;
   --radius:16px;
 }}
 * {{ box-sizing:border-box; }}
@@ -232,6 +234,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padd
         FONT_B64,
         a = accent,
         a_sel = a_sel,
+        a_ring = a_ring,
         a_glow = a_glow,
         extra = extra,
     )
@@ -466,9 +469,20 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
     let mut cards = String::new();
     for inst in &instances {
         let c = jbl::color_hex(inst.color);
+        // card badges are read straight from the profile's JSON files — a
+        // full App::init here (4x create_dir_all + config read/write per
+        // jar) was heavy disk churn ON THE UI THREAD at every launcher
+        // refresh; with a shelf of jars it visibly hiccuped.
         let (vault_n, sites_n) = {
-            let ia = jbl::App::init(inst.exe_path.clone());
-            (ia.vault().len(), ia.sites().len())
+            let prof = app.root.join("profiles").join(&inst.name);
+            let count = |file: &str| -> usize {
+                std::fs::read_to_string(prof.join(file))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.as_array().map(|a| a.len()))
+                    .unwrap_or(0)
+            };
+            (count("passwords.json"), count("sites.json"))
         };
         let swatches: String = (0..16)
             .map(|ci| {
@@ -807,7 +821,7 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
   background:#0f141f; border-radius:999px; padding:0 5px 0 16px;
   border:1.5px solid #1e2634; transition:background .15s,border-color .15s,box-shadow .15s; }
 #omni:focus-within { background:#0c1018; border-color:var(--jb);
-  box-shadow:0 0 0 4px rgba(127,127,127,.12); }
+  box-shadow:0 0 0 4px var(--jb-ring); }
 #omni svg { color:#5d6980; flex-shrink:0; }
 #url { flex:1; min-width:0; border:none; outline:none; background:transparent;
   font:inherit; font-size:13.5px; color:#e8eef6; }
@@ -871,7 +885,12 @@ document.addEventListener('click', function (e) {{
   if (x) {{ JarBrowser.send({{cmd:'closetab', idx:+x.getAttribute('data-x')}}); return; }}
   var tab = e.target.closest ? e.target.closest('.tab') : null;
   if (tab) {{ JarBrowser.send({{cmd:'switchtab', idx:+tab.getAttribute('data-i')}}); return; }}
-  var id = e.target.id || '';
+  // resolve the BUTTON, not e.target: the toolbar controls carry inline SVG
+  // icons and clicks land on the <svg>/<path> — id-matching the raw target
+  // made those clicks dead (the exact closest()-vs-id bug class the panel
+  // already fixed; jarbtn only worked because it had a closest fallback).
+  var b = e.target.closest ? e.target.closest('button') : null;
+  var id = b ? (b.id || '') : '';
   if (id==='newtab') {{ JarBrowser.send({{cmd:'newtab'}}); return; }}
   if (id==='back') {{ JarBrowser.send({{cmd:'back'}}); return; }}
   if (id==='fwd') {{ JarBrowser.send({{cmd:'forward'}}); return; }}
@@ -879,7 +898,7 @@ document.addEventListener('click', function (e) {{
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
   if (id==='vpn') {{ JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
-  if (id==='jarbtn' || e.target.closest('#jarbtn')) {{ JarBrowser.send({{cmd:'home'}}); return; }}
+  if (id==='jarbtn') {{ JarBrowser.send({{cmd:'home'}}); return; }}
 }});
 // middle-click on a tab closes it (Chrome muscle memory)
 document.addEventListener('mouseup', function (e) {{
@@ -921,6 +940,14 @@ document.getElementById('tabs').addEventListener('contextmenu', function (e) {{
     JarBrowser.send({{cmd:'duptab', idx:+tab.getAttribute('data-i')}});
   }}
 }});
+// vertical wheel over the tab strip scrolls it horizontally (Chrome behavior
+// when tabs overflow — they used to need a horizontal-trackpad gesture)
+document.getElementById('tabs').addEventListener('wheel', function (e) {{
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {{
+    this.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }}
+}}, {{ passive: false }});
 window.addEventListener('keydown', function(e){{
   var c=e.ctrlKey||e.metaKey;
   if (c && e.key==='Tab') {{ e.preventDefault(); JarBrowser.send({{cmd:'nexttab', dir:(e.shiftKey?-1:1)}}); return; }}
@@ -1000,7 +1027,7 @@ h1 { margin:16px 0 3px; font-size:29px; }
   </div>
   <div class="engines">{chips}</div>
   <div class="quick">
-    <button class="btn" data-cmd="vpn">{ibolt} VPN</button>
+    <button class="btn" data-cmd="vpnopen">{ibolt} VPN</button>
     <button class="btn" data-cmd="vault">{ikey3} Passwords ({vn})</button>
     <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
     <button class="btn" data-cmd="settings">{igear} Settings</button>
@@ -1674,13 +1701,24 @@ pub const USER_JS: &str = r##"
   }
 
   // ---- data-cmd wiring for internal pages ----
+  // Idempotent per document: the launcher calls bind() again after every
+  // lazy section load (secload / refresh_launcher_vpn), and each extra call
+  // used to add ANOTHER click listener — duplicate IPC per click that
+  // COMPOUNDED with every VPN state change, and it broke the two-step
+  // delete confirm (the second listener saw the armed button as "ready"
+  // and fired the command immediately). Delegation already covers DOM
+  // injected later, so one listener per document is all we ever need.
   function bind(doc) {
+    if (doc.__jarbBound) return;
+    doc.__jarbBound = true;
     doc.addEventListener('click', function (e) {
       var el = e.target.closest ? e.target.closest('[data-cmd]') : null;
       if (!el) return;
       var cmd = el.getAttribute('data-cmd') || '';
-      // two-step delete confirmation
-      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies') && !el.getAttribute('data-armed')) {
+      // two-step delete confirmation — vpndelete included: one stray click
+      // used to permanently delete a saved config with zero warning (every
+      // other destructive control in the app arms first)
+      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete') && !el.getAttribute('data-armed')) {
         e.preventDefault();
         el.setAttribute('data-armed', '1');
         // innerHTML, not textContent: buttons carry inline SVG icons that
@@ -1798,10 +1836,13 @@ mod dump_tests {
             ("vault", super::vault_page(&browser_app)),
             ("settings", super::settings_page(&browser_app)),
             ("vpn", super::vpn_dump_page(&browser_app)),
-            ("launcher_vpn", crate::launcher_vpn::launcher_vpn_page(
-                &launcher_app,
-                &std::sync::Arc::new(crate::vpn::VpnService::new()),
-            )),
+            ("launcher_vpn", {
+                // seeded service (same root as the launcher) so the dump
+                // actually lists configs — the UI matrix clicks its rows
+                let vpn = std::sync::Arc::new(crate::vpn::VpnService::new());
+                vpn.use_data_dir(launcher_app.root.clone());
+                crate::launcher_vpn::launcher_vpn_page(&launcher_app, &vpn)
+            }),
             ("launcher_settings", crate::launcher_settings::launcher_settings_page(&launcher_app)),
             (
                 "sitedata",
@@ -1816,6 +1857,17 @@ mod dump_tests {
             ),
         ];
         for (name, html) in pages {
+            // embed USER_JS into the dumped page: in the real app it arrives
+            // via wry's with_initialization_script (document-start); the
+            // static dump would otherwise reference window.JarBrowser
+            // without ever defining it, making headless UI tests impossible.
+            // Inserted right after <body> so it runs before each page's own
+            // inline script (which calls JarBrowser.bind).
+            let html = html.replacen(
+                "<body>",
+                &format!("<body><script>{}</script>", super::USER_JS),
+                1,
+            );
             std::fs::write(out.join(format!("{}.html", name)), html).unwrap();
             println!("wrote {}.html", name);
         }

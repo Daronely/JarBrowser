@@ -1,5 +1,6 @@
 <div align="center">
 
+<a id="english"></a>
 <img src="docs/brands/hero.png" alt="JarBrowser — one binary, infinite isolated browsers" width="880"/>
 
 # 🫙 JarBrowser
@@ -13,9 +14,11 @@
 
 `Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
 
+**🆕 v3.9.4 — the stealth-bug hunt:** duplicate-IPC bug (every launcher click quietly did its job *N* times), dead clicks on toolbar icons, DPI-safe window layout, jars keep their exe metadata, one-click config delete now asks first. [Release notes →](../../releases/latest)
+
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
-**English** · [فارسی](#-فارسی) · [中文](#-中文) · [Русский](#-русский)
+**English** · [فارسی](#farsi) · [中文](#chinese) · [Русский](#russian)
 
 </div>
 
@@ -98,7 +101,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.3-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -170,6 +173,7 @@ MIT — do whatever, no warranty.
 
 <div dir="rtl" align="center">
 
+<a id="farsi"></a>
 <img src="docs/brands/logo-fa.png" alt="جَربِرَوزِر" width="720"/>
 
 # جَربِرَوزِر
@@ -178,7 +182,7 @@ MIT — do whatever, no warranty.
 
 📞 **+98 999 960 295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
 
-[English](#-english) · **فارسی** · [中文](#-中文) · [Русский](#-русский)
+[English](#english) · **فارسی** · [中文](#chinese) · [Русский](#russian)
 
 </div>
 
@@ -215,7 +219,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.3-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 
@@ -224,7 +228,7 @@ MIT — do whatever, no warranty.
 بیشترِ جَربِرَوزِر رو **ایجنت‌های هوش مصنوعی با کدبیس وایب کردن** ساختن — هر فیچری که بالا می‌بینی (تب‌ها، خزانه، وی‌پی‌ان، بخش‌های لانچر) از یه گفتگو شروع شد، نه یه سند رسمی. اگه تا حالا به هیچ پروژه‌ای کد ندادی، این ریپو دقیقاً جاییه که ترس رو جا بذاری:
 
 - 🧠 **[AI_PROMPT.md](AI_PROMPT.md)** رو بخون — سند کاملِ تحویل پروژه: معماری، پروتکل ریلیز، و همه‌ی قواعد سخت‌گیرانه. طوری نوشته شده که *تو* (یا هوش‌مصنوعی که برات کار می‌کنه) بتونی سرِ سرد هر کاری رو بگیری.
-- 📜 **[history.md](history.md)** رو بخون — همه‌ی ریلیزها از v0.1.0 تا امروز، دونه‌دونه؛ کل داستان این ریپو.
+- 📜 **[`history.md`](history.md)** رو بخون — همه‌ی ریلیزها از v0.1.0 تا امروز، دونه‌دونه؛ کل داستان این ریپو.
 - 🌱 وایب‌های اولِ خوب: تولیدکننده‌ی اسم شیشه‌ها، یه موتور جستجوی دیگه، یه حالت خالیِ قشنگ‌تر، یه آمار جدید برای وی‌پی‌ان، ترجمه‌ی یه صفحه‌ی دیگه. ایشو بزن و بگو چی دوست داری ببینی — حتی خودِ آرزو هم یه مشارکته.
 
 **بیا شیشه‌ی خودت رو با وایب‌کد خلق کن.** ایشو، PR، حتی ایده‌ی نصفه — همه خوش‌اومدن. توی این شیشه جا هست.
@@ -245,6 +249,7 @@ MIT — do whatever, no warranty.
 
 <div align="center">
 
+<a id="chinese"></a>
 <img src="docs/brands/logo-zh.png" alt="罐子浏览器" width="720"/>
 
 # 罐子浏览器
@@ -253,7 +258,7 @@ MIT — do whatever, no warranty.
 
 📞 **+98 999 960 295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
 
-[English](#-english) · [فارسی](#-فارسی) · **中文** · [Русский](#-русский)
+[English](#english) · [فارسی](#farsi) · **中文** · [Русский](#russian)
 
 </div>
 
@@ -288,7 +293,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.3-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -297,7 +302,7 @@ MIT — do whatever, no warranty.
 JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的**——你看到的每个功能（标签页、密码库、VPN、启动器分区）都始于一次对话而非一份规格书。如果你从未给任何项目贡献过代码，这个仓库就是为克服恐惧而生的好地方：
 
 - 🧠 读 **[AI_PROMPT.md](AI_PROMPT.md)**——完整的项目交接文档：架构、发布协议、每一条来之不易的规则。写它的目的就是让*你*（或替你干活的 AI）能零上下文接手任意任务。
-- 📜 读 **[history.md](history.md)**——从 v0.1.0 至今的每一次发布，逐条记录。这就是本仓库的全部故事。
+- 📜 读 **[`history.md`](history.md)**——从 v0.1.0 至今的每一次发布，逐条记录。这就是本仓库的全部故事。
 - 🌱 好的上手 vibe：罐子名字生成器、再加一个搜索引擎、更好看的空状态、一个新的 VPN 统计项、再翻译一个页面。开个 issue 说说你想看到什么——愿望本身就是贡献。
 
 **来把你的罐子 vibe 出来吧。** issue、PR、半成型的点子——全都欢迎。罐子里还有位置。
@@ -318,6 +323,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 
 <div align="center">
 
+<a id="russian"></a>
 <img src="docs/brands/logo-ru.png" alt="JarBrowser" width="720"/>
 
 # JarBrowser
@@ -326,7 +332,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки, welcome.
 
-[English](#-english) · [فارسی](#-فارسی) · [中文](#-中文) · **Русский**
+[English](#english) · [فارسی](#farsi) · [中文](#chinese) · **Русский**
 
 </div>
 
@@ -361,7 +367,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | ОС | Как |
 |---|---|
 | **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest) — положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.3-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня, ничего не ломается.
 
@@ -370,7 +376,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 Значительная часть JarBrowser написана **AI-агентами, «вайбившими» с кодовой базой** — каждая фича выше (вкладки, хранилище, VPN, секции лаунчера) начиналась как разговор, а не спека. Если вы никогда не контрибьютили — этот репозиторий специально хорошее место сбросить страх:
 
 - 🧠 Прочитайте **[AI_PROMPT.md](AI_PROMPT.md)** — полный документ передачи проекта: архитектура, релизный протокол, все выстраданные правила. Написан так, чтобы *вы* (или работающий на вас AI) могли взять любую задачу с нуля.
-- 📜 Прочитайте **[history.md](history.md)** — каждый релиз от v0.1.0 до сегодня, по одной записи. Это вся история репозитория.
+- 📜 Прочитайте **[`history.md`](history.md)** — каждый релиз от v0.1.0 до сегодня, по одной записи. Это вся история репозитория.
 - 🌱 Хорошие первые вайбы: генератор имён банок, ещё одна поисковая система, красивый empty-state, новая VPN-метрика, перевод ещё одной страницы. Откройте issue с тем, чего бы хотелось — даже само желание уже вклад.
 
 **Завайбкóдьте свою банку в существование.** Issues, PR, полуидеи — всё welcome. В банке есть место.
@@ -389,5 +395,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.9.3 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v3.9.4 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>

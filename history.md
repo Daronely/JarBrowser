@@ -6,6 +6,94 @@
 
 ---
 
+## v3.9.4 — The stealth-bug hunt: the bugs that hide in the happy path
+
+**Every surface still worked — and every surface was quietly doing each job
+several times, in the wrong places, with the wrong metadata. 8 real fixes
+(plus 5 kindnesses), all verified by a headless UI matrix that asserts
+exact IPC counts.**
+
+### The compounding bug (one line of JS, three symptoms)
+- **Every launcher click fired N duplicate IPC messages.** `USER_JS bind()`
+  attached a fresh click listener every time the launcher re-bound the
+  document — which happens after every `secload` and every
+  `refresh_launcher_vpn` (i.e., on every VPN state change). One connect
+  cycle later, the VPN section's buttons were each sending *three* messages
+  per click; three cycles later, five. Symptom trails: double connects,
+  double rebuilds, ghost state flips. `bind()` is now idempotent per
+  document (`__jarbBound` guard) — document-level delegation already covers
+  injected DOM, so one listener is all anyone needs.
+- **The two-step delete confirm was broken by the same bug.** With two
+  listeners bound, the second one saw the "armed" Delete button as ready
+  and fired the command on the *first* click — the confirm UI lied.
+- **`vpndelete` had no confirm at all.** One stray click permanently deleted
+  a saved VPN config with zero warning (every other destructive control in
+  the app arms first). It joins the two-step confirm list.
+
+### The dead-click zone
+- **Clicking directly on the toolbar icons did nothing.** The browser
+  chrome's click handler matched `e.target.id` — but the toolbar buttons
+  carry inline SVG icons, and a click on the glyph lands on the
+  `<svg>`/`<path>`, not the button. Back/Forward/Reload/VPN/Passwords/
+  Settings/New-tab were all dead on the icon itself (the exact bug class
+  AI_PROMPT documents for the edit panel — shipped unfixed in 3.9.0's
+  redesign because the old text-glyph buttons didn't exhibit it). The
+  handler now resolves `closest('button')` first.
+
+### The quiet metadata wipe (Windows)
+- **Restamped jars lost their version info and manifest.** The icon swap
+  passed `bDeleteExistingResources = true`, which deletes EVERY resource in
+  the exe — version block, manifest, everything — then writes back only
+  the icons. Merge mode (`false`) overwrites our icon ids and group and
+  leaves the rest of the exe's resources intact.
+
+### Layout & platform
+- **Mixed-DPI multi-monitor setups broke the window layout**: webview
+  bounds are computed from the scale captured at window creation, and
+  `ScaleFactorChanged` was never handled — dragging a window between
+  monitors with different DPI left the chrome the wrong size. Now handled:
+  scale updated + relayout.
+- **`192.168.1.4:8080` in the omnibox classified as a https domain.**
+  IP-with-port is now recognized as a local address and routed `http://`.
+- **Launcher refreshes did heavy disk churn on the UI thread**: each jar
+  card badge ran a full `App::init` (4× create_dir_all + config read/write
+  per jar) on every render. Badges now read the two profile JSONs directly.
+
+### Semantics & kindnesses (same shape)
+- **The New Tab "VPN" button toggled the dock closed.** It now opens the
+  dock (`vpnopen`); the toolbar bolt remains the toggle. The launcher's VPN
+  button also focuses the browser window it acts on.
+- **Ctrl+Enter in the config textarea** = Connect & save (hint says so).
+- **Wheel-scroll over the tab strip** scrolls it horizontally (Chrome
+  behavior when tabs overflow).
+- **The omnibox focus ring is accent-tinted** (`--jb-ring` token) instead
+  of gray — every jar's toolbar now glows its own color.
+
+### The dump pipeline learned to test itself
+- `JARB_DUMP_PAGES` output now embeds USER_JS into every page — the dumps
+  are fully self-contained HTML, so the headless UI matrix works again
+  (and future AIs can click flows without wry). The matrix (26 checks,
+  8 pages) asserts **exact IPC counts == 1** per flow — the regression bar
+  for the double-bind class — plus zero console errors everywhere.
+
+### README (the marketing surface had its own stealth bugs)
+- **The language nav anchors were dead since 3.8.0** — `#-english`-style
+  links pointed at headings that don't exist. Explicit anchors added;
+  all four languages now actually navigate.
+- **The FA/ZH/RU `history.md` links were missing their backticks since
+  3.8.0** — rendered as bold junk instead of links. Fixed (and the lesson
+  is in AI_PROMPT: verify markdown with byte-level greps, not eyeballs).
+- A **What's-new teaser** line under the badges + version strings bumped.
+
+### Quality
+- **27 tests green** (24 unit + 3 E2E), clippy **0 warnings**
+  (`--all-targets`), UI matrix **26/26 with zero console errors**, fresh
+  screenshots verified visually. Build environment rebuilt from zero this
+  session (rustup + webkit sysroot, no root) — `scripts/env.sh` is now in
+  the repo.
+
+---
+
 ## v3.9.3 — The full-code bug hunt: every file read, every bug fixed
 
 **The whole codebase was read end to end (~7,700 lines). 25+ real bugs fixed —

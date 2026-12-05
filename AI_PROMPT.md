@@ -26,6 +26,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 3.9.4 | **The stealth-bug hunt**: USER_JS `bind()` double-registration (every launcher click fired N duplicate IPC messages, compounding after every secload/VPN refresh — and it broke the two-step delete confirm), chrome toolbar dead-clicks on SVG icons (closest-button resolution), `ScaleFactorChanged` handling (mixed-DPI monitors kept the old scale), `BeginUpdateResourceW` merge mode (restamped jars keep their version block + manifest), ip:port omnibox classification, launcher card badges without `App::init` (UI-thread disk churn), `vpndelete` two-step confirm, newtab VPN button opens-not-toggles, Ctrl+Enter connect, tab-strip wheel scroll, dump pipeline now embeds USER_JS (headless UI matrix works again), README link/anchor repairs (FA/ZH/RU history links, language navs) + What's-new teaser |
 | 3.3.1 | Manual password entry, pointer cursors, real button tab controls, AI_PROMPT.md born |
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
@@ -150,6 +151,39 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v3.9.4
+
+- **`bind()` is idempotent per document** (`doc.__jarbBound` guard in
+  USER_JS). The launcher calls `JarBrowser.bind(document)` again after every
+  `secload` / `refresh_launcher_vpn` — each extra call used to add ANOTHER
+  click listener, so duplicate IPC per click COMPOUNDED with every VPN state
+  change (connect → 3 listeners → 3 messages), and the second listener made
+  the two-step delete confirm fire immediately on the first click. Never
+  remove the guard: document-level delegation already covers DOM injected
+  later, so one listener per document is all anyone needs.
+- **Chrome toolbar clicks resolve `closest('button')`**, never the raw
+  `e.target.id`: the toolbar controls carry inline SVG icons and clicks land
+  on the `<svg>`/`<path>` — id-matching the raw target made every icon
+  click dead (same bug class as the panel's `closest()` rule, shipped
+  unfixed in 3.9.0's toolbar redesign because the old text-glyph buttons
+  didn't exhibit it).
+- **`BeginUpdateResourceW(handle, bDeleteExistingResources)`**: `true` wipes
+  EVERY resource — version block, manifest — leaving restamped jars
+  metadata-less. `false` merges: our icon ids + group overwrite, everything
+  else survives.
+- **Handle `ScaleFactorChanged`** or mixed-DPI multi-monitor setups keep
+  the window-creation scale forever and mis-lay-out the chrome/webviews.
+- **The dump pipeline embeds USER_JS into the HTML** (`<body><script>`),
+  so `JARB_DUMP_PAGES` output is fully self-contained: open in any browser
+  (or agent-browser) and every flow works — the IPC stub to install is
+  `window.ipc = {postMessage: s => log.push(s)}`. `launcher_vpn` dumps with
+  the seeded root (configs listed); the matrix script lives outside the repo
+  at scripts/ui_matrix.sh of the sandbox (recreate if missing).
+- **README editing warning**: brackets in markdown link syntax get eaten
+  by display layers — verify link counts with byte-level greps, not by
+  eyeballing terminal output (the FA/ZH/RU `history.md` links looked
+  "fixed" for three sessions while missing their backticks).
 
 ## New invariants since v3.9.3
 
@@ -295,15 +329,20 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 ## Build & run
 
 ```bash
-source scripts/env.sh                  # cargo + windows target + netpri0 creds
+source scripts/env.sh                  # IN-REPO env: cargo + webkit sysroot vars
 cargo test                            # 27 green on Linux (24 unit + 3 E2E)
-cargo clippy --release                # 0 warnings
+cargo clippy --release --all-targets  # 0 warnings
 cargo build --release                 # Linux binary (webkit2gtk-4.1-dev; sysroot
                                        # at linux-root/sysroot, PKG_CONFIG_PATH there)
-cargo build --target x86_64-pc-windows-gnu --release   # Windows exe
-bash scripts/build_deb.sh             # .deb package (dpkg-deb verified)
 JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump        # render all pages for UI tests
 ```
+
+If the sandbox was recycled: rustup (user-level, no root) + the sysroot
+(`apt-cache depends --recurse libwebkit2gtk-4.1-dev` → `apt-get download`
+each → `dpkg -x` into `linux-root/sysroot`) — then `source scripts/env.sh`
+creates the unversioned `.so` link stubs and everything above works again.
+The Windows exe comes from CI (MSVC job) — no local cross toolchain is set
+up in the 3.9.4-era sandbox.
 
 Disk discipline: the sandbox has a 10G cap; `target/debug` alone is ~3G —
 delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
@@ -345,3 +384,44 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
   this in the launcher UI ("this jar has a VPN configured").
 - Bookmark manager + reading list.
 - Per-jar favicon cache on the newtab grid.
+- Themes per jar (light/dark chrome per profile color).
+- Toolbar "history" button + a real history page (per-jar history exists as
+  sites.json visits — needs UI).
+
+## Hand-off notes from the v3.9.4 session (read this second)
+
+**What this session did** (context: repo cloned fresh into a new sandbox):
+
+1. Rebuilt the whole build environment from zero (rustup + webkit sysroot
+   downloaded as .debs, no root): `source scripts/env.sh` now exists IN THE
+   REPO and works — `cargo test` (27 green), `cargo clippy --release` (0),
+   `cargo check`, page dumps, all verified. The sysroot rebuild script
+   pattern: `apt-cache depends --recurse libwebkit2gtk-4.1-dev` → download →
+   `dpkg -x` into `linux-root/sysroot` → env.sh sets `PKG_CONFIG_PATH`,
+   `PKG_CONFIG_SYSROOT_DIR`, `LD_LIBRARY_PATH`, `LIBRARY_PATH` and creates
+   unversioned `.so` symlinks (gtk/gdk/atk runtime lives on the system —
+   link those absolutely; webkit/soup runtime in the sysroot).
+2. Fixed the compounding double-bind IPC bug, toolbar SVG dead-clicks,
+   DPI scale changes, resource-wipe on icon restamp, ip:port omnibox,
+   launcher card perf, vpndelete confirm, newtab VPN semantics; polished
+   tab-strip wheel scroll, Ctrl+Enter VPN connect, accent omnibox ring.
+3. Repaired the README (language anchors were dead since 3.8.0, the
+   FA/ZH/RU history.md links were missing backticks since 3.8.0) and added
+   the What's-new teaser line.
+4. The Windows cross-build was NOT rebuilt locally this session (no mingw
+   toolchain in the sandbox; CI's MSVC job is the Windows artifact source).
+
+**What the next AI should look at first:**
+
+- The `launcher_vpn` section's UI is getting long — a "config details"
+  expand per row (show parsed server/port/kind/transport) would be nice.
+- `wg.rs` pump loop step 6/7 has two vestigial blocks (the `secs` retransmit
+  heuristic works, the `wall.elapsed() > Duration::ZERO` block is dead) —
+  clean them up if touching WG.
+- The ideas backlog above is all still valid; `duptab` on internal pages
+  still no-ops (needs the same title-based restore rebuild_all_tabs uses).
+- The UI matrix lives in the SANDBOX at
+  `/home/z/my-project/scripts/ui_matrix.sh` — recreate from history.md's
+  v3.9.4 entry if the sandbox was recycled. It needs the page dump + an
+  `window.ipc` stub; every check asserts IPC-count == 1 (regression for
+  the double-bind class) and zero console errors.

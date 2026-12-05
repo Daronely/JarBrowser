@@ -144,7 +144,7 @@ textarea::placeholder { color:#566070; }
     <textarea id="raw" placeholder="Paste a WireGuard .conf, or a vless:// trojan:// vmess:// socks5:// link…"></textarea>
     <div class="row">
       <button class="btn small primary" data-cmd="vpnconnect" id="go">Connect &amp; save</button>
-      <span class="hint">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp) · socks5://</span>
+      <span class="hint">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp) · socks5:// · Ctrl+Enter to connect</span>
     </div>
     <label class="auto"><input type="checkbox" id="autoconn" {chk}/>
       Auto-connect this config whenever JarBrowser starts</label>
@@ -171,6 +171,13 @@ JarBrowser.bind(document);
     var raw = (el('raw') && el('raw').value) || '';
     if (!raw.trim()) {{ JarBrowser.toast('Paste a config first', false); return; }}
     JarBrowser.send({{ cmd: 'vpnconnect', raw: raw }});
+  }});
+  if (el('raw')) el('raw').addEventListener('keydown', function (e) {{
+    // Ctrl/Cmd+Enter in the textarea = Connect & save
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {{
+      e.preventDefault();
+      if (el('go')) el('go').click();
+    }}
   }});
   if (el('autoconn')) el('autoconn').addEventListener('change', function () {{
     JarBrowser.send({{ cmd: 'vpnauto', on: el('autoconn').checked }});

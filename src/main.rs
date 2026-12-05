@@ -865,6 +865,10 @@ fn main() {
                         if w.vpn_dock.is_none() {
                             w.open_vpn_dock(&mut ctx, &app, &vpn2);
                         }
+                        // the VPN button was pressed in the LAUNCHER — bring
+                        // the browser window it acted on to the front, or the
+                        // dock opens behind the launcher and looks broken
+                        w.window.set_focus();
                     }
                 } else {
                     // no browser window: open one whose VPN dock is up
@@ -882,6 +886,16 @@ fn main() {
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), window_id, .. } => {
                 if let Some(w) = wins.get_mut(&window_id) {
+                    w.relayout();
+                }
+            }
+            Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { scale_factor, .. }, window_id, .. } => {
+                // mixed-DPI multi-monitor: the webview bounds are computed
+                // from the scale captured at window creation — without this,
+                // moving a window between monitors left the chrome the wrong
+                // size (96 logical px at the OLD scale). Re-derive + relayout.
+                if let Some(w) = wins.get_mut(&window_id) {
+                    w.scale = scale_factor;
                     w.relayout();
                 }
             }
@@ -1209,8 +1223,16 @@ fn chrome_msg(
 
         // ---- VPN ----
         "vpnopen" => {
-            // open this jar's browser on the VPN dock
-            let _ = proxy.send_event(UserEvent::OpenVpn);
+            if w.is_launcher {
+                // launcher button: open/focus a browser window on the VPN dock
+                let _ = proxy.send_event(UserEvent::OpenVpn);
+            } else {
+                // a browser page (newtab quick button, dock command): open
+                // THIS window's dock — never toggle it closed from a page
+                if w.vpn_dock.is_none() {
+                    w.pending_dock = Some(true);
+                }
+            }
         }
         "vpn" => {
             if w.is_launcher {

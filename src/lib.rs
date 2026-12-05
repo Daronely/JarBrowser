@@ -726,6 +726,16 @@ pub fn classify_input(s: &str) -> Target {
     {
         return Target::Url(format!("http://{}", t));
     }
+    // IP:port ("192.168.1.4:8080") is a local address, not a https domain
+    if let Some((h, p)) = t.rsplit_once(':') {
+        let host_ok = h
+            .split('.')
+            .count() == 4
+            && h.split('.').all(|o| !o.is_empty() && o.chars().all(|c| c.is_ascii_digit()));
+        if host_ok && !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+            return Target::Url(format!("http://{}", t));
+        }
+    }
     let looks_domain = {
         let no_space = !t.contains(char::is_whitespace);
         let has_dot = t.contains('.');
@@ -1050,6 +1060,7 @@ mod tests {
             ("www.wikipedia.org", true),
             ("Cats & dogs", false),
             ("1..2.3", false),
+            ("192.168.1.4:8080", true),
         ] {
             let got = matches!(classify_input(q), Target::Url(_));
             assert_eq!(got, is_url, "query: {:?}", q);

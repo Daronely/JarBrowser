@@ -141,7 +141,14 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        let handle = BeginUpdateResourceW(PCWSTR(wide_path.as_ptr()), true)
+        // bDeleteExistingResources = FALSE (merge, not wipe): TRUE deleted
+        // EVERY resource in the exe — the version block (ProductVersion etc.)
+        // and the manifest went with it, so every restamped jar shipped as
+        // a "metadata-less" exe. Merge mode still overwrites our icon ids
+        // and the group; unrelated resources survive. Orphaned icon ids
+        // (when the new set is smaller than the old) stay unreferenced —
+        // harmless bytes.
+        let handle = BeginUpdateResourceW(PCWSTR(wide_path.as_ptr()), false)
             .map_err(|e| format!("BeginUpdateResource: {}", e))?;
 
         let lang: u16 = 0x0409; // en-US
