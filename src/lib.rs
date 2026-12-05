@@ -785,7 +785,8 @@ pub fn pick_shelf_color(app: &App) -> usize {
     let preferred: Vec<usize> = free.iter().copied().filter(|c| *c != app.color).collect();
     let pool: &[usize] = if preferred.is_empty() { &free } else { &preferred };
     use rand::seq::SliceRandom;
-    pool[rand::thread_rng().gen_range(0..pool.len())]
+    let mut rng = rand::thread_rng();
+    pool.choose(&mut rng).copied().unwrap_or_else(random_color)
 }
 
 fn sanitize(stem: &str) -> String {
