@@ -136,11 +136,11 @@ pub(crate) fn icon(name: &str, size: u32) -> String {
 /// #5C6BC0, #757575, #8D6E63) — while the light shell used `#fff` on the very
 /// same backgrounds.
 pub fn on_accent(hex: &str) -> &'static str {
-    let h = hex.trim_start_matches('#');
-    if h.len() != 6 {
+    let h = hex.trim_start_matches('#').as_bytes();
+    if h.len() != 6 || !h.iter().all(|b| b.is_ascii_hexdigit()) {
         return "#ffffff";
     }
-    let ch = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
+    let ch = |i: usize| u8::from_str_radix(std::str::from_utf8(&h[i..i + 2]).unwrap_or(""), 16).unwrap_or(0) as f64 / 255.0;
     let lin = |c: f64| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     let (r, g, b) = (lin(ch(0)), lin(ch(2)), lin(ch(4)));
     let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -380,10 +380,10 @@ pub fn scope_css(css: &str, scope: &str) -> String {
             break;
         }
         let start = i;
+        let mut at_rule = false;
         if b[i] == b'@' {
-            while i < b.len() && b[i] != b'{' && b[i] != b';' {
-                i += 1;
-            }
+            at_rule = true;
+            i = skip_prelude(b, i);
             out.push_str(&css[start..i]);
             if i < b.len() && b[i] == b';' {
                 out.push(';');
@@ -391,20 +391,39 @@ pub fn scope_css(css: &str, scope: &str) -> String {
                 continue;
             }
         } else {
-            while i < b.len() && b[i] != b'{' {
-                i += 1;
-            }
+            i = skip_prelude(b, i);
             if i >= b.len() {
                 out.push_str(&css[start..]);
                 break;
             }
             out.push_str(&scope_selectors(&css[start..i], scope));
         }
-        // copy the balanced block
+        // the balanced block (strings and comments are skipped so a `{` inside
+        // `content:"{"` cannot desynchronize the scanner)
         let bstart = i;
         let mut depth = 0i32;
         while i < b.len() {
             match b[i] {
+                b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
+                    i += 2;
+                    while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    i = (i + 2).min(b.len());
+                    continue;
+                }
+                b'"' | b'\'' => {
+                    let q = b[i];
+                    i += 1;
+                    while i < b.len() && b[i] != q {
+                        if b[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    i = (i + 1).min(b.len());
+                    continue;
+                }
                 b'{' => depth += 1,
                 b'}' => {
                     depth -= 1;
@@ -417,9 +436,51 @@ pub fn scope_css(css: &str, scope: &str) -> String {
             }
             i += 1;
         }
-        out.push_str(&css[bstart..i.min(b.len())]);
+        let block = &css[bstart..i.min(b.len())];
+        // @media / @supports wrap real rules: scope their contents too.
+        // @keyframes / @font-face are copied verbatim (their "selectors" are
+        // keyframe names / descriptors, not elements).
+        let name = css[start..bstart].trim_start_matches('@').trim().to_ascii_lowercase();
+        let nestable = name.starts_with("media") || name.starts_with("supports") || name.starts_with("container");
+        if at_rule && nestable && block.starts_with('{') && block.ends_with('}') {
+            out.push('{');
+            out.push_str(&scope_css(&block[1..block.len() - 1], scope));
+            out.push('}');
+        } else {
+            out.push_str(block);
+        }
     }
     out
+}
+
+/// index of the `{` (or `;`) that ends a selector / at-rule prelude, skipping
+/// comments and quoted strings.
+fn skip_prelude(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() {
+        match b[i] {
+            b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(b.len());
+            }
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i = (i + 1).min(b.len());
+            }
+            b'{' | b';' => return i,
+            _ => i += 1,
+        }
+    }
+    i
 }
 
 fn scope_selectors(sel: &str, scope: &str) -> String {
@@ -467,8 +528,14 @@ pub fn inject_section_js(page: &str, payload: &str) -> String {
   host.innerHTML=p.body;
   host.classList.remove('secload');
   host.dataset.loaded='1';
+  // drop the previous injection's scripts: re-running them would stack up
+  // <script> nodes for the life of the launcher AND reset the section's
+  // in-page state (the traffic sparkline history) on every state change
+  var old=document.querySelectorAll('script[data-secj=\"{page}\"]');
+  for(var k=0;k<old.length;k++) old[k].remove();
   for(var i=0;i<p.scripts.length;i++){{
     var s=document.createElement('script');
+    s.setAttribute('data-secj','{page}');
     s.textContent=p.scripts[i];
     document.body.appendChild(s);
   }}
@@ -483,12 +550,52 @@ pub fn inject_section_js(page: &str, payload: &str) -> String {
 /// main.rs (the CSS is already scoped to `scope`).
 pub fn section_payload(html: &str, scope: &str) -> String {
     let (css, body, scripts) = split_page(html);
+    // the launcher document already declares InterVar; re-shipping the ~100 KB
+    // base64 @font-face on every injection is pure waste
+    let css = strip_at_rule(&css, "@font-face");
     serde_json::json!({
         "css": scope_css(&css, scope),
         "body": body,
         "scripts": scripts,
     })
     .to_string()
+}
+
+/// Remove every `@<name> { ... }` block from a stylesheet. Works on BYTES:
+/// slicing the `&str` at a byte offset inside a multibyte character (the
+/// section CSS contains typographic dashes) panicked.
+fn strip_at_rule(css: &str, name: &str) -> String {
+    let b = css.as_bytes();
+    let want = name.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i..].starts_with(want) {
+            let mut j = skip_prelude(b, i);
+            if j < b.len() && b[j] == b'{' {
+                let mut depth = 0i32;
+                while j < b.len() {
+                    match b[j] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                j += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub fn identity_js(app: &jbl::App) -> String {
@@ -2145,6 +2252,13 @@ document.getElementById('filter').addEventListener('input', function () {{
 
 // ================================================================ USER_JS
 
+/// `USER_JS` with the process-wide hotkey pad substituted in. The pad must be
+/// built at runtime: a literal in the page source could be read back out of an
+/// exposed function's `toString()`.
+pub fn user_js() -> String {
+    USER_JS.replace("__JB_HK_PAD__", &jbl::hotkey_pad_hex())
+}
+
 /// Injected into every tab page: password capture (Chrome-style bubble),
 /// autofill, paste feedback, dots counter, toasts, data-cmd wiring.
 /// Pure vanilla JS, inline styles only, CSP-safe.
@@ -2154,6 +2268,27 @@ pub const USER_JS: &str = r##"
   if (window.__jarBrowserInstalled) return;
   try { if (window.top !== window) return; } catch (e) {}
   window.__jarBrowserInstalled = true;
+
+  // ---- hotkey capability token ----
+  // window.ipc is reachable from page JS, so a trusted keydown is not enough:
+  // a site could post {cmd:'hotkey'} itself (and `p` toggles the tunnel, `w`
+  // closes the tab). Rust hands this document a one-time pad that stays in
+  // this closure — never on window — and requires t = pad[(n-1)%64] ^ (n&0xff)
+  // with n rising per document id. See jbl::hotkey_token_ok.
+  var HK_PAD = '__JB_HK_PAD__';
+  var HK_N = 0;
+  var HK_SID = (function () {
+    try {
+      var a = new Uint8Array(8);
+      crypto.getRandomValues(a);
+      return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    } catch (e) { return String(Date.now()) + Math.random().toString(36).slice(2); }
+  })();
+  function hkProof() {
+    HK_N++;
+    var b = parseInt(HK_PAD.substr(((HK_N - 1) % 64) * 2, 2), 16) ^ (HK_N & 0xff);
+    return { n: HK_N, t: (b < 16 ? '0' : '') + b.toString(16), sid: HK_SID };
+  }
 
   var ID = { name: 'JarBrowser', colorHex: '#FFB020', colorIdx: 0, profile: '', isLauncher: false, dark: false };
   var pastedFields = new WeakSet();
@@ -2564,13 +2699,17 @@ pub const USER_JS: &str = r##"
         else if (e.key === 'ArrowRight') k = 'fwd';
       }
       if (!k) return;
+      // only a REAL key press: page JS can dispatch synthetic keydown events,
+      // and without this check any site could open/close tabs at will
+      if (e.isTrusted === false) return;
       // never steal a shortcut from a text field the user is typing in
       // (Ctrl+R in a code editor textarea, Ctrl+P in a print dialog, …)
       var t = e.target || {};
       var tag = (t.tagName || '').toLowerCase();
       if (k !== 'tab' && (tag === 'input' || tag === 'textarea' || t.isContentEditable)) return;
       e.preventDefault();
-      send({ cmd: 'hotkey', k: k, dir: dir });
+      var proof = hkProof();
+      send({ cmd: 'hotkey', k: k, dir: dir, n: proof.n, t: proof.t, sid: proof.sid });
     } catch (err) {}
   }, true);
 
@@ -2700,7 +2839,7 @@ mod dump_tests {
 
     #[test]
     fn dump_pages_and_verify_create_pipeline() {
-        let _g = crate::tests::ENV_LOCK.lock().unwrap();
+        let _g = crate::tests::env_lock();
         let out = match std::env::var("JARB_DUMP_PAGES") {
             Ok(o) if !o.is_empty() => std::path::PathBuf::from(o),
             _ => return,
@@ -2708,6 +2847,7 @@ mod dump_tests {
         std::fs::create_dir_all(&out).unwrap();
 
         let sandbox = out.join("sandbox");
+        let _ = std::fs::remove_dir_all(&sandbox); // a failed run must not poison the next
         std::fs::create_dir_all(&sandbox).unwrap();
         let marker = jbl::MARKER;
         for name in ["Zephyr42", "Magma88", "Willow17"] {
@@ -2843,7 +2983,7 @@ mod dump_tests {
             // inline script (which calls JarBrowser.bind).
             let html = html.replacen(
                 "<body>",
-                &format!("<body><script>{}</script>", super::USER_JS),
+                &format!("<body><script>{}</script>", super::user_js()),
                 1,
             );
             std::fs::write(out.join(format!("{}.html", name)), html).unwrap();

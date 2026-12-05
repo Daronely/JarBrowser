@@ -9,7 +9,7 @@
 
 use base64::Engine;
 use serde::Serialize;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ConfigKind {
@@ -63,7 +63,11 @@ pub struct WgConf {
     pub private_key: [u8; 32],
     pub peer_pubkey: [u8; 32],
     pub preshared_key: Option<[u8; 32]>,
-    pub endpoint: SocketAddr,
+    /// `host:port` exactly as written. Kept as TEXT on purpose: resolving it
+    /// in `parse_config` meant a blocking getaddrinfo on the UI thread (once
+    /// per saved row on every launcher/dock render, and twice per connect).
+    /// The pump thread resolves it when it actually dials.
+    pub endpoint: String,
     pub allowed_ips: Vec<String>,
     pub keepalive: u16,
     /// our address inside the tunnel (from `Address =`)
@@ -256,15 +260,17 @@ fn parse_transport(query: &str, kind: &str, host_fallback: &str) -> Result<Trans
 
 // ------------------------------------------------------------ parsers
 
-/// `host:port` (or `ip:port`) -> SocketAddr, resolving names through the
-/// system resolver. `[v6]:port` is accepted too.
-fn resolve_endpoint(ep: &str) -> Option<SocketAddr> {
-    use std::net::ToSocketAddrs;
+/// `host:port` shape check (no resolution): `[v6]:port`, `ip:port` and
+/// `name:port` all pass, a bare host or a missing port does not.
+fn endpoint_has_port(ep: &str) -> bool {
     let ep = ep.trim();
-    if let Ok(sa) = ep.parse::<SocketAddr>() {
-        return Some(sa);
+    if let Some(rest) = ep.strip_prefix('[') {
+        return rest.contains("]:") && !rest.starts_with("]:");
     }
-    ep.to_socket_addrs().ok().and_then(|mut it| it.next())
+    match ep.rsplit_once(':') {
+        Some((h, p)) => !h.is_empty() && p.parse::<u16>().is_ok(),
+        None => false,
+    }
 }
 
 fn parse_wireguard(raw: &str) -> Result<Config, String> {
@@ -317,11 +323,12 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
     if peer_pub_b64.is_empty() {
         return Err("WireGuard: [Peer] PublicKey missing".into());
     }
-    // Endpoint is very often a hostname (DDNS, mobile configs), so resolve it
-    // here instead of demanding an IP literal — a hostname used to be a hard
-    // parse error, which silently killed half the real-world .conf files.
-    let endpoint = resolve_endpoint(&endpoint)
-        .ok_or_else(|| format!("WireGuard: bad endpoint {:?}", endpoint))?;
+    // Endpoint is very often a hostname (DDNS, mobile configs): accept it and
+    // let the pump resolve it at dial time. Validate the shape only.
+    let endpoint = endpoint.trim().to_string();
+    if !endpoint_has_port(&endpoint) {
+        return Err(format!("WireGuard: bad endpoint {:?} (want host:port)", endpoint));
+    }
     let address: Ipv4Addr = address
         .as_deref()
         .and_then(|a| {
@@ -330,6 +337,10 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
         })
         .ok_or("WireGuard: Address missing/invalid")?;
 
+    let (server, port) = match endpoint.rsplit_once(':') {
+        Some((h, p)) => (h.trim_matches(|c| c == '[' || c == ']').to_string(), p.parse().unwrap_or(51820)),
+        None => (endpoint.clone(), 51820),
+    };
     let wg = WgConf {
         private_key: key32(&priv_b64)?,
         peer_pubkey: key32(&peer_pub_b64)?,
@@ -340,7 +351,6 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
         address,
         dns,
     };
-    let (server, port) = (endpoint.ip().to_string(), endpoint.port());
     Ok(Config {
         kind: ConfigKind::WireGuard,
         name,
@@ -525,7 +535,8 @@ PersistentKeepalive = 25";
         let c = parse_config(WG).unwrap();
         assert_eq!(c.kind, ConfigKind::WireGuard);
         let wg = c.wg.unwrap();
-        assert_eq!(wg.endpoint.port(), 51820);
+        assert_eq!(wg.endpoint, "203.0.113.1:51820");
+        assert_eq!(c.port, 51820);
         assert_eq!(wg.address, "10.0.0.2".parse::<Ipv4Addr>().unwrap());
         assert!(wg.preshared_key.is_some());
     }
@@ -668,14 +679,21 @@ PersistentKeepalive = 25";
         let wg = "\u{feff}[interface]\nPrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=\nAddress = 10.0.0.2/24\n\n[peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e63nStlLPQ2Lxjmdvhe6bQ=\nEndpoint = 127.0.0.1:51820\nAllowedIPs = 0.0.0.0/0";
         let c = parse_config(wg).unwrap();
         assert_eq!(c.kind, ConfigKind::WireGuard);
-        assert_eq!(c.wg.unwrap().endpoint.port(), 51820);
+        assert_eq!(c.wg.unwrap().endpoint, "127.0.0.1:51820");
     }
 
     #[test]
     fn wireguard_endpoint_accepts_a_hostname() {
-        let wg = "[Interface]\nPrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=\nAddress = 10.0.0.2/24\n\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e63nStlLPQ2Lxjmdvhe6bQ=\nEndpoint = localhost:51820\nAllowedIPs = 0.0.0.0/0";
+        // a hostname endpoint must parse WITHOUT resolving it (that would
+        // block the UI thread on every render)
+        let wg = "[Interface]\nPrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=\nAddress = 10.0.0.2/24\n\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e63nStlLPQ2Lxjmdvhe6bQ=\nEndpoint = vpn.example.invalid:51820\nAllowedIPs = 0.0.0.0/0";
         let c = parse_config(wg).unwrap();
-        assert_eq!(c.wg.unwrap().endpoint.port(), 51820);
+        assert_eq!(c.wg.unwrap().endpoint, "vpn.example.invalid:51820");
+        assert_eq!(c.server, "vpn.example.invalid");
+        assert_eq!(c.port, 51820);
+        // a missing port is still a parse error
+        let bad = wg.replace("vpn.example.invalid:51820", "vpn.example.invalid");
+        assert!(parse_config(&bad).is_err());
     }
 
     #[test]

@@ -302,8 +302,10 @@ JarBrowser.bind(document);
   if (el('autoconn')) el('autoconn').addEventListener('change', function () {{
     JarBrowser.send({{ cmd: 'vpnauto', on: el('autoconn').checked }});
   }});
-  // 1 Hz speed history -> a tiny sparkline (last 60 samples)
-  var HIST = [], MAXH = 60;
+  // 1 Hz speed history -> a tiny sparkline (last 60 samples). Kept on
+  // `window` so a section re-injection (every VPN state change) does not wipe
+  // the line the user is watching.
+  var HIST = (window.__jarbVpnHist = window.__jarbVpnHist || []), MAXH = 60;
   function spark() {{
     var el = document.getElementById('v-spark');
     if (!el) return;

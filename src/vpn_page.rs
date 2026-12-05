@@ -136,8 +136,9 @@ html,body { height:100%; }
 {ident}
 JarBrowser.bind(document);
 (function () {{
-  // 1 Hz speed history -> a tiny sparkline (last 60 samples)
-  var HIST = [], MAXH = 60;
+  // 1 Hz speed history -> a tiny sparkline (last 60 samples); kept on window
+  // so re-rendering the dock does not wipe it
+  var HIST = (window.__jarbDockHist = window.__jarbDockHist || []), MAXH = 60;
   var f = function (b) {{
     if (b < 1024) return b + ' B';
     if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';

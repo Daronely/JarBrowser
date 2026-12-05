@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.4.104 | **The second pass** — a fresh review of 4.4.82 found 22 more defects, several caused by the first pass: the "act on the sending tab" wrapper undid Ctrl+Tab / Ctrl+W, `suggest` in the web-page allow-list leaked the jar's history, pages could forge hotkeys, the dock swallowed shortcuts, the new probe made working configs fail, the badge files in the shelf fingerprint reloaded the launcher on every page load, WG endpoints blocked the UI thread on DNS. All fixed; see history.md. |
 | 4.4.82 | **The hardening release** — 82 fixes + 4 features. The launcher's VPN manager was entirely dead (innerHTML never runs scripts), every VPN state change rebuilt every tab, keyboard shortcuts were dead while a page had focus, the .deb could not create jars (read-only /usr/bin), a hostile page could drive privileged IPC, VLESS domain targets used the wrong address-type bytes, WireGuard could never pass its own probe and leaked a pump thread per connection, VPN stats were always zero. New: traffic sparkline, per-config details + copy link, most-visited tiles, accent-aware contrast. See history.md for the numbered list. |
 | 3.10.1 | **Polish & artwork**: owner-made launcher logo + EN/ZH/RU banners in the README (FA keeps its old banner per the owner; banners as ~240KB progressive JPEG, text verified crisp), dump-test theme-leak fix (dark variants wrote theme=dark into the sandbox profile — light pages rendered dark on the NEXT run; restore light after rendering), history day-header glass veil (`--bg-veil` token in both shells), webkit blur prefix + card press state, civil-date unit tests, duplicate vault CSS rule removed |
 | 3.10.0 | **The browsing release**: VPN **subscriptions** (`vpnsub` — fetch (through the tunnel when up) + base64/plain decode + import with dedupe, `vpn_sub_url` in settings), VLESS/Trojan **ws transport** (RFC6455 client codec in `vpn/ws.rs`, masked frames, ping/pong, close=EOF; E2E vless-ws roundtrip), a tiny async **HTTP(S) client** (`vpn/httpget.rs` — Content-Length/chunked/EOF bodies, redirects, via-SOCKS; also powers suggestions), **per-jar history** (`history.json`, Ctrl+H + toolbar clock + newtab button, day-grouped page, clear), **dark mode per jar** (theme in config.json, moon/sun in toolbar, themed tokens in both shells), **omnibox suggestions** (debounced `suggest` IPC; history + engine autocomplete; the DROPDOWN renders in the active tab webview because the chrome strip is 96px and clips), fresh-jar reload embedded in the page (`reload_launcher(fresh)`) + a 2s shelf watcher so the launcher lists new jars without focus, tab close-button hover centering (display:flex not block) |
@@ -168,6 +169,45 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v4.4.103
+
+- **The "act on the sending tab" wrapper must not undo a real tab switch.**
+  `tab_msg` sets `w.active = idx` around `chrome_msg`; restore the previous
+  index ONLY when the command left `w.active == idx`, then clamp. Forwarded
+  Ctrl+Tab and Ctrl+W legitimately move it (blindly restoring left `w.active`
+  out of range and killed every toolbar button).
+- **`suggest` is internal-only.** It answers with this jar's history and evals
+  it into the page, so a web page that can post it can read the whole history.
+- **A hotkey needs BOTH `e.isTrusted` and a capability proof.** `isTrusted`
+  only stops forged *events*: `window.ipc` is reachable from page JS, so a site
+  could post `{cmd:'hotkey'}` itself — and `p` toggles the tunnel, `w` closes
+  the tab. `ui::user_js()` injects a one-time pad into the closure (never on
+  `window`); `jbl::hotkey_token_ok(sid, n, t)` verifies `t = pad[(n-1)%64] ^
+  (n & 0xff)` and rejects a replayed `n` per document id. `vpnopen` is
+  internal-only as well.
+- **Every webview that gets `USER_JS` must have a `hotkey` handler**: the
+  dock takes focus on open, so without the `chrome_msg` arm it swallowed every
+  shortcut. The launcher deliberately ignores hotkeys (it has no tab area).
+- **Badge files must NOT be in `shelf_signature`** (`sites.json` is rewritten
+  on every navigation, which reloaded the launcher every 2s and ate clicks).
+  Badges are patched in place via `UserEvent::BadgesChanged`.
+- **A section re-injection must remove its previous scripts** (they stack up
+  and reset the section's `window`-held state, e.g. the sparkline history).
+- **CSS helpers work on BYTES** (`strip_at_rule`, `on_accent`): slicing a
+  `&str` at a byte offset inside a multibyte char (the section CSS has
+  typographic dashes) panics.
+- **`parse_config` must never resolve DNS** — it runs on the UI thread (once
+  per saved row per render). WireGuard endpoints stay text and resolve on the
+  pump thread.
+- **The probe must keep the config's own server as a fallback** and give each
+  target its own timeout; requiring the anycast targets made working configs
+  fail on networks that block them.
+- **`instances.json` writes go through `registry_update`** (advisory lock
+  file): read-modify-write from two processes used to drop entries.
+- **Tests must not assume a non-root user** (the Debian CI container runs as
+  root, where directory permission bits are not enforced) and must not let one
+  panic poison `ENV_LOCK` — use `tests::env_lock()`.
 
 ## New invariants since v4.4.82
 
@@ -558,6 +598,12 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 5. Packaging: jars fall back to `<root>/browsers` when the exe dir is
    read-only (the .deb works again), correct `.deb` Depends, CI version guard,
    Windows resource language + RAII handle guard, atomic loader install.
+
+**Second pass (v4.4.103):** a fresh review of the above found 21 more defects,
+several caused by the first pass — the tab-state wrapper, the `suggest`
+history leak, forgeable hotkeys, the dock swallowing shortcuts, the
+anycast-only probe and the badge files reloading the launcher. All fixed; the
+invariants above are the durable lessons.
 
 **What the next AI should look at first:**
 

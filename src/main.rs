@@ -238,7 +238,7 @@ impl Win {
         let b = WebViewBuilder::new_with_web_context(ctx)
             .with_id(&id_str)
             .with_bounds(rect)
-            .with_initialization_script(ui::USER_JS)
+            .with_initialization_script(ui::user_js())
             .with_ipc_handler({
                 let proxy = current_proxy();
                 move |req: Request<String>| {
@@ -355,7 +355,7 @@ impl Win {
         let b = WebViewBuilder::new_with_web_context(ctx)
             .with_bounds(rect)
             .with_html(jbl::vpn_page::vpn_page(app, vpn))
-            .with_initialization_script(ui::USER_JS)
+            .with_initialization_script(ui::user_js())
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p.send_event(UserEvent::DockMsg(wid, req.body().to_string()));
             })
@@ -488,6 +488,8 @@ enum UserEvent {
     SubImported(WindowId, String, Result<String, String>),
     /// the launcher's jar shelf changed on disk (sig) — reload without focus
     ShelfChanged(u64),
+    /// a jar's card badges (logins / sites) changed — patch them in place
+    BadgesChanged(Vec<(String, usize, usize)>),
 }
 
 /// One omnibox suggestion row. `k` = "hist" (this jar's history) or "net"
@@ -659,6 +661,7 @@ fn main() {
             .spawn(move || {
                 let mut last_proxy_up = false;
                 let mut last_shelf: u64 = jbl::shelf_signature(&app2);
+                let mut last_badges: Vec<(String, usize, usize)> = Vec::new();
                 let mut shelf_ticker = 0u32;
                 loop {
                     if let Some(h) = vpn2.current() {
@@ -681,6 +684,14 @@ fn main() {
                         if sig != last_shelf {
                             last_shelf = sig;
                             let _ = proxy2.send_event(UserEvent::ShelfChanged(sig));
+                        }
+                        // badges change on every page load / saved password;
+                        // they are patched into the DOM in place so the
+                        // launcher never reloads (and never eats a click)
+                        let badges = jbl::shelf_badges(&app2);
+                        if badges != last_badges {
+                            last_badges = badges.clone();
+                            let _ = proxy2.send_event(UserEvent::BadgesChanged(badges));
                         }
                     }
                     shelf_ticker = shelf_ticker.wrapping_add(1);
@@ -886,22 +897,27 @@ fn main() {
             Event::UserEvent(UserEvent::Launch(name)) => {
                 // a double-click on the Launch button sends `launch` twice
                 // (two clicks) — only the first one may open a window
+                static LAST: std::sync::Mutex<(u128, String)> =
+                    std::sync::Mutex::new((0, String::new()));
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
                 {
-                    static LAST: std::sync::Mutex<(u128, String)> =
-                        std::sync::Mutex::new((0, String::new()));
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let mut last = LAST.lock().unwrap();
+                    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
                     if last.1 == name && now.saturating_sub(last.0) < 700 {
                         return;
                     }
-                    *last = (now, name.clone());
                 }
                 let exe = jbl::exe_file(&app.jars_dir, &name);
                 if exe.exists() {
-                    if let Err(e) = Command::new(&exe).spawn() {
+                    let spawned = Command::new(&exe).spawn();
+                    // remember the launch only when it actually happened, so a
+                    // failed attempt does not swallow the user's retry
+                    if spawned.is_ok() {
+                        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = (now, name.clone());
+                    }
+                    if let Err(e) = spawned {
                         for w in wins.values() {
                             if w.is_launcher {
                                 toast(&w.chrome, &format!("Could not launch {}: {}", name, e), false);
@@ -990,6 +1006,17 @@ fn main() {
                             eval(&w.chrome, &format!("if(window.SubDone)SubDone({},false);", jstr(&msg)));
                         }
                         }
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::BadgesChanged(badges)) => {
+                for w in wins.values_mut() {
+                    if w.is_launcher {
+                        let js = format!(
+                            r#"(function(items){{items.forEach(function(it){{var c=document.querySelector('.card[data-name="'+CSS.escape(it[0])+'"]');if(!c)return;var b=c.querySelectorAll('.badge b');if(b[0])b[0].textContent=it[1];if(b[1])b[1].textContent=it[2];}});}})({});"#,
+                            serde_json::to_string(&badges).unwrap_or_else(|_| "[]".into())
+                        );
+                        eval(&w.chrome, &js);
                     }
                 }
             }
@@ -1118,7 +1145,7 @@ fn open_launcher(
     let p = proxy.clone();
     let view = WebViewBuilder::new_with_web_context(ctx)
         .with_html(ui::launcher_page(app))
-        .with_initialization_script(ui::USER_JS)
+        .with_initialization_script(ui::user_js())
         .with_ipc_handler(move |req: Request<String>| {
             let _ = p.send_event(UserEvent::ChromeMsg(wid, req.body().to_string()));
         })
@@ -1182,7 +1209,7 @@ fn open_browser(
             size: LogicalSize::new(1220.0, CHROME_H).into(),
         })
         .with_html(ui::chrome_page(app))
-        .with_initialization_script(ui::USER_JS)
+        .with_initialization_script(ui::user_js())
         .with_ipc_handler(move |req: Request<String>| {
             let _ = p.send_event(UserEvent::ChromeMsg(wid, req.body().to_string()));
         })
@@ -1701,6 +1728,57 @@ fn chrome_msg(
                 eval(&w.chrome, &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(text)));
             }
         }
+        "hotkey" => {
+            // forwarded from the VPN dock (it takes focus on open and has
+            // USER_JS): without this arm its keydown forwarder swallowed every
+            // shortcut while the dock was focused
+            if w.is_launcher {
+                return;
+            }
+            if !jbl::hotkey_token_ok(
+                str_of("sid"),
+                v.get("n").and_then(|c| c.as_u64()).unwrap_or(0),
+                str_of("t"),
+            ) {
+                app.log("blocked a forged hotkey from the dock");
+                return;
+            }
+            let key = str_of("k");
+            let dir = v.get("dir").and_then(|c| c.as_i64()).unwrap_or(1);
+            match key {
+                "t" => w.pending_tab = Some(None),
+                "w" => w.close_tab(w.active),
+                "j" => w.render_internal(app, ui::vault_page(app), "Passwords"),
+                "h" => w.render_internal(app, ui::history_page(app), "History"),
+                "p" => w.pending_dock = Some(w.vpn_dock.is_none()),
+                "r" => {
+                    if let Some(t) = w.tabs.get(w.active) {
+                        let _ = t.wv.reload();
+                    }
+                }
+                "l" => eval(&w.chrome, "if(window.JarChrome)JarChrome.focusOmni();"),
+                "tab" => {
+                    let n = w.tabs.len() as i64;
+                    if n > 1 {
+                        let cur = w.active as i64;
+                        let d = if dir < 0 { -1 } else { 1 };
+                        w.active = (((cur + d) % n + n) % n) as usize;
+                        w.show_active();
+                    }
+                }
+                "back" => {
+                    if let Some(t) = w.tabs.get(w.active) {
+                        let _ = t.wv.go_back();
+                    }
+                }
+                "fwd" => {
+                    if let Some(t) = w.tabs.get(w.active) {
+                        let _ = t.wv.go_forward();
+                    }
+                }
+                _ => {}
+            }
+        }
         "focusomni" => {
             // Ctrl+L forwarded from the active tab: the chrome strip owns the
             // omnibox, so ask it to take focus and select the URL
@@ -1891,11 +1969,15 @@ fn chrome_msg(
                 if let Ok(cks) = t.wv.cookies() {
                     for ck in cks.iter() {
                         let dom = ck.domain().unwrap_or("").trim_start_matches('.');
-                        // the cookie may sit on the host OR on any of its
-                        // subdomains (accounts.example.com for example.com) —
-                        // the old `host.ends_with("." + dom)` only matched
-                        // parent-domain cookies and left the rest behind
-                        if dom == host || dom.ends_with(&format!(".{}", host)) {
+                        // the cookie may sit on the host, on one of its
+                        // subdomains (accounts.example.com for example.com) OR
+                        // on the parent domain (.example.com for
+                        // www.example.com) — all three must go, or the site
+                        // stays signed in after "Clear cookies"
+                        if dom == host
+                            || dom.ends_with(&format!(".{}", host))
+                            || host.ends_with(&format!(".{}", dom))
+                        {
                             let _ = t.wv.delete_cookie(ck);
                             removed += 1;
                         }
@@ -2044,6 +2126,9 @@ fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
     if !w.is_launcher {
         return;
     }
+    // the document is about to be replaced: the cached tab payload no longer
+    // describes what the strip shows
+    w.tabs_sent.clear();
     w.shelf_sig = jbl::shelf_signature(app);
     let mut html = ui::launcher_page(app);
     if let Some(name) = fresh {
@@ -2195,8 +2280,13 @@ fn tab_msg(
     // vault/cookies/history, overwrite saved logins for another host, delete
     // VPN configs or point the tunnel at its own server.
     let internal = tab_url.trim().is_empty();
-    if !internal && !matches!(cmd, "pwdcap" | "pwdsave" | "pwdnever" | "pwdused" | "navigate"
-        | "suggest" | "sugsel" | "sugclose" | "hotkey" | "vpnopen") {
+    // `suggest` is deliberately NOT allowed from a web page: it answers with
+    // this jar's history (titles + URLs) and the page can read the reply, so
+    // a hostile site could dump the whole history by probing 2-char prefixes.
+    // `vpnopen` / the internal-page commands are likewise internal-only.
+    // `hotkey` stays open (shortcuts must work while reading a page) but the
+    // forwarder only sends TRUSTED key events, so page JS cannot forge one.
+    if !internal && !matches!(cmd, "pwdcap" | "pwdsave" | "pwdnever" | "pwdused" | "navigate" | "hotkey") {
         app.log(&format!("blocked \"{}\" from a web page", cmd));
         return;
     }
@@ -2206,6 +2296,16 @@ fn tab_msg(
     // documented shortcuts (Ctrl+T/W/H/J/P/R/L, Ctrl+Tab, Alt+arrows) were
     // dead unless the omnibox happened to have focus.
     if cmd == "hotkey" {
+        // window.ipc is reachable from page JS, so a web page could post this
+        // command itself: the proof is what makes it a real key press.
+        if !jbl::hotkey_token_ok(
+            str_of("sid"),
+            v.get("n").and_then(|c| c.as_u64()).unwrap_or(0),
+            str_of("t"),
+        ) {
+            app.log("blocked a forged hotkey from a page");
+            return;
+        }
         let key = str_of("k");
         let dir = v.get("dir").and_then(|c| c.as_i64()).unwrap_or(1);
         let payload = match key {
@@ -2229,10 +2329,22 @@ fn tab_msg(
         let (vpn, vpn_rt) = vpn_ctx();
         let proxy = current_proxy();
         if let Some(w) = wins.get_mut(&wid) {
+            // act on the SENDING tab: chrome_msg works on w.active
             let prev = w.active;
             w.active = idx;
             chrome_msg(app, &proxy, &vpn, &vpn_rt, w, wid, payload);
-            w.active = prev;
+            // restore the previous active tab ONLY when the command did not
+            // move it: nexttab / closetab legitimately change w.active, and
+            // blindly restoring left the strip highlighting (and the omnibox
+            // navigating) a tab that was no longer on screen — or an index
+            // past the end after closing the last tab
+            if w.active == idx {
+                w.active = prev;
+            }
+            if !w.tabs.is_empty() && w.active >= w.tabs.len() {
+                w.active = w.tabs.len() - 1;
+            }
+            w.show_active();
         }
         return;
     }
@@ -2297,7 +2409,12 @@ fn tab_msg(
                 let prev = w.active;
                 w.active = idx;
                 chrome_msg(app, &proxy, &vpn, &vpn_rt, w, wid, payload);
-                w.active = prev;
+                if w.active == idx {
+                    w.active = prev;
+                }
+                if !w.tabs.is_empty() && w.active >= w.tabs.len() {
+                    w.active = w.tabs.len() - 1;
+                }
             }
             return;
         }

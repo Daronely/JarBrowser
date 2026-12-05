@@ -276,6 +276,18 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.keyboard.press('Control+h');
   m = await msgs(p);
   check('newtab: Ctrl+H forwards a hotkey', m.some((x) => x.cmd === 'hotkey' && x.k === 'h'), JSON.stringify(m));
+  // the forwarder must prove the key press was real (Rust rejects a bare
+  // {cmd:'hotkey'} post from page JS)
+  check('newtab: the hotkey carries a capability proof',
+    m.some((x) => x.cmd === 'hotkey' && typeof x.n === 'number' && /^[0-9a-f]{2}$/.test(x.t || '') && !!x.sid),
+    JSON.stringify(m));
+  // a SYNTHETIC keydown (page JS) must never reach the chrome
+  await p.evaluate(() => {
+    window.__ipc.length = 0;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true }));
+  });
+  m = await msgs(p);
+  check('newtab: synthetic keydown does not forward a hotkey', !m.some((x) => x.cmd === 'hotkey'), JSON.stringify(m));
   check('newtab: zero console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
@@ -373,6 +385,11 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.click('#x');
   m = await msgs(p);
   check('dock: close fires', m.some((x) => x.cmd === 'vpnclose'));
+  // the dock takes focus on open: its forwarded hotkeys must still arrive
+  await p.evaluate(() => document.activeElement && document.activeElement.blur());
+  await p.keyboard.press('Control+t');
+  m = await msgs(p);
+  check('dock: forwards hotkeys while focused', m.some((x) => x.cmd === 'hotkey' && x.k === 't'), JSON.stringify(m.slice(-1)));
   await p.evaluate(() => window.VpnUI.push({ stats: { ping_ms: 7, speed: 1024, tx: 1, rx: 2, since_ms: Date.now() - 3000 } }));
   check('dock: push updates ping', (await p.$eval('#v-ping', (e) => e.textContent)) === '7 ms');
   check('dock: sparkline draws', !!(await p.$('#v-spark polyline')));

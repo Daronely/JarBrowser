@@ -102,13 +102,19 @@ impl VpnService {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(&list) {
-            let _ = std::fs::write(&path, json);
-            // this file holds WireGuard private keys and trojan/socks
-            // passwords in clear text — keep it owner-only
+            // this file holds WireGuard private keys and trojan/socks passwords
+            // in clear text: create it owner-only (a chmod after the write
+            // leaves a window where it is world-readable)
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            if let Ok(mut f) = opts.open(&path) {
+                use std::io::Write;
+                let _ = f.write_all(json.as_bytes());
             }
         }
     }
@@ -229,7 +235,7 @@ impl VpnService {
                         // probe THROUGH the real inbound (same port the webviews
                         // will use) — one roundtrip proves the whole chain:
                         // socks5 handshake + outbound dial + server reply.
-                        match probe(inbound.port).await {
+                        match probe(inbound.port, &cfg).await {
                             Some(ping) => {
                                 stats.ping_ms.store(ping, Ordering::Relaxed);
                                 stats.since_ms.store(now_ms(), Ordering::Relaxed);
@@ -238,7 +244,7 @@ impl VpnService {
                             None => {
                                 h2.state.store(S_ERROR, Ordering::Relaxed);
                                 *h2.error.lock().unwrap() =
-                                    "handshake failed — check the config and server".into();
+                                    "the tunnel came up but no test target was reachable through it — check the server, your routing, or AllowedIPs".into();
                                 // tear the inbound down too — setting the
                                 // HANDLE's shutdown flag does nothing to the
                                 // listener's own flag, so a failed connect used
@@ -317,12 +323,14 @@ impl Default for VpnService {
     }
 }
 
-/// Targets the connect probe tries to reach THROUGH the tunnel. A neutral
-/// anycast address, never the config's own server: for WireGuard that is the
-/// UDP endpoint (there is no TCP service there, so every WG config failed the
-/// probe with "handshake failed"), and for SOCKS5/VLESS/Trojan a self-CONNECT
-/// is usually refused.
+/// Targets the connect probe tries to reach THROUGH the tunnel, in order.
+/// Neutral anycast addresses first: for WireGuard the config's own server is
+/// the UDP endpoint (there is no TCP service there, so every WG config failed
+/// the probe), and for SOCKS5/VLESS/Trojan a self-CONNECT is often refused.
+/// The config's own server is kept as a LAST resort so a provider that blocks
+/// the anycast ranges (or a split-tunnel AllowedIPs) still connects.
 const PROBE_TARGETS: [(&str, u16); 3] = [("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443)];
+const PROBE_TARGET_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Probe the tunnel end-to-end through the REAL inbound port: one SOCKS5
 /// CONNECT roundtrip proves the whole chain (socks5 handshake + outbound dial
@@ -330,41 +338,53 @@ const PROBE_TARGETS: [(&str, u16); 3] = [("1.1.1.1", 443), ("8.8.8.8", 443), ("9
 ///
 /// Bounded by a timeout — an unresponsive server must not leave the UI on
 /// "Connecting…" forever.
-async fn probe(inbound_port: u16) -> Option<u64> {
+async fn probe(inbound_port: u16, cfg: &Config) -> Option<u64> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
-    let run = async {
-        for (host, port) in PROBE_TARGETS {
+    // the config's own server is a usable TCP target for everything except
+    // WireGuard (whose "server" is a UDP endpoint)
+    let own = if cfg.kind == crate::vpn::config::ConfigKind::WireGuard {
+        None
+    } else {
+        Some((cfg.server.clone(), cfg.port))
+    };
+    let mut targets: Vec<(String, u16)> = PROBE_TARGETS
+        .iter()
+        .map(|(h, p)| (h.to_string(), *p))
+        .collect();
+    if let Some(o) = own {
+        targets.push(o);
+    }
+
+    for (host, port) in targets {
+        // one blackholed target must not eat the whole budget
+        let one = tokio::time::timeout(PROBE_TARGET_TIMEOUT, async {
             let t0 = std::time::Instant::now();
-            let mut s = match TcpStream::connect(("127.0.0.1", inbound_port)).await {
-                Ok(s) => s,
-                Err(_) => return None, // the inbound itself is gone
-            };
-            if s.write_all(&[5, 1, 0]).await.is_err() {
-                return None;
-            }
+            let mut s = TcpStream::connect(("127.0.0.1", inbound_port)).await.ok()?;
+            s.write_all(&[5, 1, 0]).await.ok()?;
             let mut r = [0u8; 2];
-            if s.read_exact(&mut r).await.is_err() || r[0] != 5 {
+            s.read_exact(&mut r).await.ok()?;
+            if r[0] != 5 {
                 return None;
             }
             let mut req = vec![5u8, 1, 0, 3, host.len() as u8];
             req.extend_from_slice(host.as_bytes());
             req.extend_from_slice(&port.to_be_bytes());
-            if s.write_all(&req).await.is_err() {
+            s.write_all(&req).await.ok()?;
+            let mut head = [0u8; 10];
+            s.read_exact(&mut head).await.ok()?;
+            if head[1] != 0 {
                 return None;
             }
-            let mut head = [0u8; 10];
-            if s.read_exact(&mut head).await.is_err() || head[1] != 0 {
-                continue; // this target is blocked — try the next one
-            }
-            return Some(t0.elapsed().as_millis() as u64);
+            Some(t0.elapsed().as_millis() as u64)
+        })
+        .await;
+        if let Ok(Some(rtt)) = one {
+            return Some(rtt);
         }
-        None
-    };
-    tokio::time::timeout(Duration::from_secs(20), run)
-        .await
-        .unwrap_or_default()
+    }
+    None
 }
 
 #[cfg(test)]

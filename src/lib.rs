@@ -340,24 +340,13 @@ impl App {
 
     /// color for `name`, assigning + persisting a fresh random one if missing
     pub fn color_for(&self, name: &str) -> usize {
-        let mut reg = self.registry();
-        if let Some(c) = reg
-            .get(name)
-            .and_then(|v| v.get("color"))
-            .and_then(|c| c.as_u64())
-        {
-            return (c % 16) as usize;
-        }
-        let c = random_color();
-        reg.insert(name.into(), serde_json::json!({ "color": c, "created": now() }));
-        let _ = write_json_atomic(&self.root.join("instances.json"), &reg);
-        c
+        registry_color_or_new(&self.root, name)
     }
 
     pub fn remove_registry(&self, name: &str) {
-        let mut reg = self.registry();
-        reg.remove(name);
-        let _ = write_json_atomic(&self.root.join("instances.json"), &reg);
+        registry_update(&self.root, |reg| {
+            reg.remove(name);
+        });
     }
 
     // ---- vault ----
@@ -569,18 +558,11 @@ pub fn shelf_signature(app: &App) -> u64 {
         i.name.hash(&mut h);
         i.color.hash(&mut h);
         i.created.hash(&mut h);
-        // badge sources: passwords.json + sites.json (size + mtime only)
-        for f in ["passwords.json", "sites.json"] {
-            if let Ok(m) = fs::metadata(i.data_dir.join(f)) {
-                m.len().hash(&mut h);
-                if let Ok(t) = m.modified() {
-                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
-                        d.as_secs().hash(&mut h);
-                        d.subsec_nanos().hash(&mut h);
-                    }
-                }
-            }
-        }
+        // NOTE: the badge files (passwords.json / sites.json) are deliberately
+        // NOT part of this fingerprint — every finished page load rewrites
+        // sites.json, so hashing it made the launcher reload (and eat clicks)
+        // every two seconds while any jar was browsing. Badges are refreshed
+        // in place instead: see `shelf_badges` + UserEvent::BadgesChanged.
     }
     if let Ok(rd) = fs::read_dir(&app.jars_dir) {
         for e in rd.flatten() {
@@ -594,6 +576,25 @@ pub fn shelf_signature(app: &App) -> u64 {
         }
     }
     h.finish()
+}
+
+/// (name, saved logins, tracked sites) per jar — what the launcher cards show
+/// as badges. Refreshed in place by the poll thread (no page reload).
+pub fn shelf_badges(app: &App) -> Vec<(String, usize, usize)> {
+    list_instances(app)
+        .into_iter()
+        .filter(|i| !i.name.eq_ignore_ascii_case(&app.name))
+        .map(|i| {
+            let count = |file: &str| -> usize {
+                fs::read_to_string(i.data_dir.join(file))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.as_array().map(|a| a.len()))
+                    .unwrap_or(0)
+            };
+            (i.name, count("passwords.json"), count("sites.json"))
+        })
+        .collect()
 }
 
 /// Create a new browser exe next to the launcher. Returns its InstanceInfo.
@@ -628,12 +629,12 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
         let _ = fs::remove_file(&target);
         return Err(format!("Could not create data folder: {}", e));
     }
-    let mut reg = app.registry();
-    reg.insert(
-        name.clone(),
-        serde_json::json!({ "color": color, "created": now() }),
-    );
-    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+    registry_update(&app.root, |reg| {
+        reg.insert(
+            name.clone(),
+            serde_json::json!({ "color": color, "created": now() }),
+        );
+    });
     let _ = save_config(
         &app.root,
         &name,
@@ -706,7 +707,12 @@ pub fn rename_instance(
     // jar's passwords and history
     let old_data = app.root.join("profiles").join(old);
     let new_data = app.root.join("profiles").join(&want);
-    if new_data.exists() && new_data != old_data && dir_has_entries(&new_data) {
+    let same_dir = if cfg!(windows) {
+        old_data.to_string_lossy().eq_ignore_ascii_case(&new_data.to_string_lossy())
+    } else {
+        old_data == new_data
+    };
+    if new_data.exists() && !same_dir && dir_has_entries(&new_data) {
         return Err(format!(
             "A data folder for \"{}\" already exists — move or delete it first.",
             want
@@ -734,17 +740,17 @@ pub fn rename_instance(
     let kept_color = app.color_for(old);
 
     // registry: move entry, keep color/created
-    let mut reg = app.registry();
-    let entry = reg.remove(old);
-    if let Some(e) = entry {
-        reg.insert(want.clone(), e);
-    } else {
-        reg.insert(
-            want.clone(),
-            serde_json::json!({ "color": kept_color, "created": now() }),
-        );
-    }
-    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+    registry_update(&app.root, |reg| {
+        let entry = reg.remove(old);
+        if let Some(e) = entry {
+            reg.insert(want.clone(), e);
+        } else {
+            reg.insert(
+                want.clone(),
+                serde_json::json!({ "color": kept_color, "created": now() }),
+            );
+        }
+    });
 
     // per-profile config: the folder rename already moved config.json with
     // it — only seed one when the profile has none, and NEVER overwrite the
@@ -802,14 +808,14 @@ pub fn set_instance_color(
     }
     icon_swapper(&exe, c)?;
 
-    let mut reg = app.registry();
-    let mut entry = reg
-        .get(name)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    entry.insert("color".into(), serde_json::json!(c));
-    reg.insert(name.to_string(), serde_json::Value::Object(entry));
-    let _ = write_json_atomic(&app.root.join("instances.json"), &reg);
+    registry_update(&app.root, |reg| {
+        let mut entry = reg
+            .get(name)
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        entry.insert("color".into(), serde_json::json!(c));
+        reg.insert(name.to_string(), serde_json::Value::Object(entry));
+    });
     let _ = save_config(
         &app.root,
         name,
@@ -1018,26 +1024,46 @@ fn resolve_jars_dir(exe_dir: &Path, root: &Path) -> (PathBuf, bool) {
     (p, true)
 }
 
-/// color for `name` from instances.json, minting + persisting a fresh one when
-/// the registry has no entry yet.
-fn registry_color_or_new(root: &Path, name: &str) -> usize {
+/// Read `instances.json`, apply `f`, write it back — serialized by an
+/// advisory lock file so two jars starting at once (or a background recolor
+/// racing the UI thread) cannot lose each other's entries.
+pub fn registry_update<T>(root: &Path, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T) -> T {
     let p = root.join("instances.json");
+    let lock = root.join("instances.json.lock");
+    // best-effort lock: wait up to ~2s, then proceed anyway (a stale lock
+    // must never wedge the launcher)
+    for _ in 0..40 {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => break,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
     let mut reg: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&p)
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    if let Some(c) = reg
-        .get(name)
-        .and_then(|v| v.get("color"))
-        .and_then(|c| c.as_u64())
-    {
-        return (c % 16) as usize;
-    }
-    let c = random_color();
-    reg.insert(name.into(), serde_json::json!({ "color": c, "created": now() }));
+    let out = f(&mut reg);
     let _ = write_json_atomic(&p, &reg);
-    c
+    let _ = fs::remove_file(&lock);
+    out
+}
+
+/// color for `name` from instances.json, minting + persisting a fresh one when
+/// the registry has no entry yet.
+fn registry_color_or_new(root: &Path, name: &str) -> usize {
+    registry_update(root, |reg| {
+        if let Some(c) = reg
+            .get(name)
+            .and_then(|v| v.get("color"))
+            .and_then(|c| c.as_u64())
+        {
+            return (c % 16) as usize;
+        }
+        let c = random_color();
+        reg.insert(name.into(), serde_json::json!({ "color": c, "created": now() }));
+        c
+    })
 }
 
 fn config_path(root: &Path, name: &str) -> PathBuf {
@@ -1121,6 +1147,67 @@ pub fn marker_present(path: &Path) -> bool {
     f.read_exact(&mut buf).is_ok() && buf == MARKER
 }
 
+// ------------------------------------------------- hotkey capability tokens
+//
+// `USER_JS` is injected into EVERY page, so `window.ipc` is reachable from
+// hostile page JS: checking `e.isTrusted` in the keydown forwarder only stops
+// forged *events*, not a direct `ipc.postMessage({cmd:"hotkey"})`. A forged
+// hotkey is not cosmetic — `p` toggles the VPN tunnel and `w` closes the tab.
+//
+// So each document proves its hotkeys with a process-wide one-time pad that
+// lives only inside the injected closure (never on `window`) and is handed
+// out by `ui::user_js()`:
+//     t = pad[(n - 1) % 64] ^ (n & 0xff)      n rises per document id
+// A page that patches `window.ipc` can read one (n, t) pair, but the pad byte
+// for the NEXT n is unknown to it, and a replayed pair is rejected below.
+
+static HOTKEY_PAD: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
+static HOTKEY_SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
+    std::sync::Mutex::new(None);
+
+fn hotkey_pad() -> &'static [u8; 64] {
+    HOTKEY_PAD.get_or_init(|| {
+        use rand::RngCore;
+        let mut pad = [0u8; 64];
+        rand::thread_rng().fill_bytes(&mut pad);
+        pad
+    })
+}
+
+/// The pad as 128 lowercase hex chars, for `ui::user_js()`.
+pub fn hotkey_pad_hex() -> String {
+    hotkey_pad().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Verify one hotkey proof. `sid` identifies the document (so two tabs can
+/// each keep their own counter), `n` must rise monotonically per document.
+pub fn hotkey_token_ok(sid: &str, n: u64, t: &str) -> bool {
+    if sid.is_empty() || sid.len() > 64 || n == 0 || t.len() != 2 {
+        return false;
+    }
+    let want = hotkey_pad()[((n - 1) % 64) as usize] ^ (n as u8);
+    match u8::from_str_radix(t, 16) {
+        Ok(got) if got == want => {}
+        _ => return false,
+    }
+    let mut guard = HOTKEY_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = guard.get_or_insert_with(std::collections::HashMap::new);
+    if seen.len() > 256 {
+        seen.clear(); // bounded: a long session must not grow this forever
+    }
+    match seen.get_mut(sid) {
+        Some(last) if n <= *last => false, // replay
+        Some(last) => {
+            *last = n;
+            true
+        }
+        None => {
+            seen.insert(sid.to_string(), n);
+            true
+        }
+    }
+}
+
 fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
     fs::copy(&app.exe_path, target)?;
     // ensure the copy ends with the marker (self may have been launched from
@@ -1139,9 +1226,39 @@ fn copy_self(app: &App, target: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hotkey_tokens_reject_forgeries_and_replays() {
+        let pad = hotkey_pad_hex();
+        let tok = |n: u64| -> String {
+            let b = u8::from_str_radix(&pad[(((n - 1) % 64) * 2) as usize..][..2], 16).unwrap()
+                ^ (n as u8);
+            format!("{:02x}", b)
+        };
+        // a forged post without a proof, or with a wrong one, is refused
+        assert!(!hotkey_token_ok("doc-a", 1, ""));
+        assert!(!hotkey_token_ok("doc-a", 1, "zz"));
+        assert!(!hotkey_token_ok("", 1, &tok(1)));
+        assert!(!hotkey_token_ok("doc-a", 0, &tok(1)));
+        // the real sequence is accepted, and each n only once
+        assert!(hotkey_token_ok("doc-a", 1, &tok(1)));
+        assert!(!hotkey_token_ok("doc-a", 1, &tok(1)));
+        assert!(hotkey_token_ok("doc-a", 2, &tok(2)));
+        // another document keeps its own counter
+        assert!(hotkey_token_ok("doc-b", 1, &tok(1)));
+        // and a proof for one n cannot be reused for the next one
+        assert!(!hotkey_token_ok("doc-a", 3, &tok(2)));
+        assert!(hotkey_token_ok("doc-a", 3, &tok(3)));
+    }
+
     /// Tests mutate process-wide env (JARBROWSER_HOME) — serialize them so
     /// parallel test threads can't steal each other's data root mid-assert.
     pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the env lock without cascading failures: one panicking test used
+    /// to poison it and take seven unrelated tests down with it.
+    pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn temp_root(tag: &str) -> std::path::PathBuf {
         use std::fs;
@@ -1154,7 +1271,7 @@ mod tests {
 
     #[test]
     fn settings_roundtrip_and_defaults() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("settings-test");
         let app = App::init(dir.join("JarBrowser.exe"));
         // on Linux JARBROWSER_HOME is the root; on Windows C:\JarBrowser
@@ -1187,7 +1304,7 @@ mod tests {
 
     #[test]
     fn history_dedupe_order_and_clear() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("history-test");
         let app = App::init(dir.join("JarBrowser"));
         assert!(app.history().is_empty());
@@ -1218,7 +1335,7 @@ mod tests {
 
     #[test]
     fn theme_persists_per_jar() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("theme-test");
         let app = App::init(dir.join("JarBrowser"));
         assert_eq!(app.theme(), "light"); // back-compat: missing field = light
@@ -1233,7 +1350,7 @@ mod tests {
 
     #[test]
     fn shelf_signature_changes_on_new_jar() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         // the focus-reload guard: signature must change only when the shelf
         // actually changes, and must be stable across calls otherwise
         let dir = temp_root("shelf-sig-test");
@@ -1254,7 +1371,7 @@ mod tests {
 
     #[test]
     fn launcher_sections_render() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("sections-test");
         let launcher = App::init(dir.join("JarBrowser.exe"));
         let jar = App::init(dir.join("Zephyr42.exe"));
@@ -1319,7 +1436,7 @@ mod tests {
 
     #[test]
     fn rename_and_recolor_pipeline() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         use std::fs;
         let tmp = std::env::temp_dir().join("jbl_rename_test");
         let _ = fs::remove_dir_all(&tmp);
@@ -1379,7 +1496,7 @@ mod tests {
 
     #[test]
     fn rename_and_recolor_keep_identity() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         // regression suite for the identity bugs:
         // - rename must KEEP the jar's color (config.json moves with the
         //   folder; it must not be re-seeded with a random color) and must
@@ -1416,7 +1533,7 @@ mod tests {
 
     #[test]
     fn jars_folder_falls_back_when_the_exe_dir_is_read_only() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("jars-fallback-test");
         // a read-only "install" folder (like /usr/bin from the .deb): jars
         // must land in <root>/browsers instead of failing with EACCES
@@ -1428,6 +1545,19 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&install, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            // root ignores directory permission bits (the Debian CI container
+            // runs as root) — there is nothing to assert there
+            let probe = install.join(".root-probe");
+            if fs::write(&probe, b"x").is_ok() {
+                let _ = fs::remove_file(&probe);
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = fs::set_permissions(&install, fs::Permissions::from_mode(0o700));
+                eprintln!("skipping: running as root, directory permissions are not enforced");
+                return;
+            }
         }
         let app = App::init(lp);
         #[cfg(unix)]
@@ -1449,7 +1579,7 @@ mod tests {
 
     #[test]
     fn rename_refuses_to_inherit_a_foreign_profile() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let dir = temp_root("rename-guard-test");
         let lp = dir.join("JarBrowser");
         fs::write(&lp, MARKER).unwrap();

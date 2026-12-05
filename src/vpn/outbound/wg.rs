@@ -320,7 +320,17 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
         shared.wake_down();
         return;
     }
-    let endpoint: SocketAddr = wg.endpoint;
+    // resolve the endpoint HERE (pump thread), never in parse_config: the
+    // config's endpoint may be a hostname and parsing happens on the UI thread
+    let endpoint: SocketAddr = match resolve_host_sync(&wg.endpoint) {
+        Some(ip) => SocketAddr::new(ip, wg.endpoint.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(51820)),
+        None => {
+            *shared.error.lock().unwrap() = format!("cannot resolve WireGuard endpoint {}", wg.endpoint);
+            shared.closed.store(true, Ordering::Relaxed);
+            shared.wake_down();
+            return;
+        }
+    };
 
     // static keys
     let static_private = boringtun::x25519::StaticSecret::from(wg.private_key);
@@ -543,6 +553,13 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
 /// the caller MUST fail instead of silently dialling localhost.
 fn resolve_host_sync(host: &str) -> Option<IpAddr> {
     use std::net::ToSocketAddrs;
+    // accept "host", "host:port" and "[v6]:port"
+    let host = host.trim();
+    let host = match host.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !h.is_empty() => h,
+        _ => host,
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Some(ip);
     }
@@ -561,6 +578,10 @@ mod tests {
     fn resolves_loopback() {
         assert_eq!(
             resolve_host_sync("127.0.0.1"),
+            Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        );
+        assert_eq!(
+            resolve_host_sync("127.0.0.1:51820"),
             Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
         );
         // an unresolvable name must NOT silently become localhost

@@ -301,17 +301,7 @@ fn trojan_request(password: &str, target: &Target) -> Vec<u8> {
     req
 }
 
-/// The VLESS/Trojan address-type codes, exposed for the unit tests.
-#[cfg(test)]
-pub(crate) fn vless_atyp_for(host: &str) -> u8 {
-    if host.parse::<std::net::Ipv4Addr>().is_ok() {
-        1
-    } else if host.parse::<std::net::Ipv6Addr>().is_ok() {
-        3
-    } else {
-        2
-    }
-}
+
 
 async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::AsyncWriteExt;
@@ -338,28 +328,14 @@ async fn dial_vless(cfg: &Config, target: &Target) -> Result<VpnStream, DialErro
 
     // VLESS request: ver(1) uuid(16) addonLen(1) cmd(1) port(2) addrType(1)
     // addr(len+bytes); then payload flows both ways.
-    let uuid = uuid_bytes(&cfg.uuid);
+    let uuid = uuid_bytes(&cfg.uuid)?;
     let mut req = Vec::with_capacity(3 + 16 + 1 + target.host.len());
     req.push(0); // version
     req.extend_from_slice(&uuid);
     req.push(0); // no addons
     req.push(1); // TCP
     req.extend_from_slice(&target.port.to_be_bytes());
-    // Address types per the VLESS spec: 1 = IPv4, 2 = DOMAIN, 3 = IPv6.
-    // (The old code pushed 2 for IPv6 and 3 for domain — every domain target,
-    // i.e. almost every real connection, was malformed and desynced the
-    // stream against a real Xray server.)
-    if let Ok(v) = target.host.parse::<std::net::Ipv4Addr>() {
-        req.push(1);
-        req.extend_from_slice(&v.octets());
-    } else if let Ok(v) = target.host.parse::<std::net::Ipv6Addr>() {
-        req.push(3);
-        req.extend_from_slice(&v.octets());
-    } else {
-        req.push(2);
-        req.push(target.host.len() as u8);
-        req.extend_from_slice(target.host.as_bytes());
-    }
+    push_vless_addr(&mut req, &target.host);
     s.write_all(&req).await.map_err(|e| e.to_string())?;
 
     // VLESS response: ver(1) + addonLen(1) + addons. Read the header AND the
@@ -380,20 +356,39 @@ async fn dial_vless(cfg: &Config, target: &Target) -> Result<VpnStream, DialErro
     Ok(s)
 }
 
-/// vless uuid string -> 16 bytes. A malformed uuid used to slice the string
-/// at fixed byte offsets (panic on a multibyte char) or silently produce an
-/// all-zero uuid, which then failed auth with no diagnostic.
-fn uuid_bytes(u: &str) -> [u8; 16] {
-    let clean: String = u.chars().filter(|c| *c != '-').collect();
-    let mut out = [0u8; 16];
-    if clean.len() == 32 && clean.is_ascii() {
-        let b = clean.as_bytes();
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = u8::from_str_radix(std::str::from_utf8(&b[i * 2..i * 2 + 2]).unwrap_or(""), 16)
-                .unwrap_or(0);
-        }
+/// VLESS address encoding: 1 = IPv4, 2 = DOMAIN, 3 = IPv6 (the spec's order).
+/// This is the function the dialer actually uses — the unit test below calls
+/// it, so a regression here fails the suite (the previous test asserted on a
+/// throwaway copy, which is exactly how the swapped codes shipped).
+fn push_vless_addr(req: &mut Vec<u8>, host: &str) {
+    if let Ok(v) = host.parse::<std::net::Ipv4Addr>() {
+        req.push(1);
+        req.extend_from_slice(&v.octets());
+    } else if let Ok(v) = host.parse::<std::net::Ipv6Addr>() {
+        req.push(3);
+        req.extend_from_slice(&v.octets());
+    } else {
+        req.push(2);
+        req.push(host.len() as u8);
+        req.extend_from_slice(host.as_bytes());
     }
-    out
+}
+
+/// vless uuid string -> 16 bytes, or a clear error. A malformed uuid used to
+/// slice the string at fixed byte offsets (panic on a multibyte char) or
+/// silently produce an all-zero uuid that failed auth with no diagnostic.
+fn uuid_bytes(u: &str) -> Result<[u8; 16], DialError> {
+    let clean: String = u.chars().filter(|c| *c != '-').collect();
+    if clean.len() != 32 || !clean.is_ascii() {
+        return Err(format!("vless: invalid uuid {:?}", u));
+    }
+    let b = clean.as_bytes();
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(std::str::from_utf8(&b[i * 2..i * 2 + 2]).unwrap_or(""), 16)
+            .map_err(|_| format!("vless: invalid uuid {:?}", u))?;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -420,21 +415,36 @@ mod tests {
 
     #[test]
     fn vless_address_types_match_the_spec() {
-        // 1 = IPv4, 2 = domain, 3 = IPv6 (the client used to send 2 for IPv6
-        // and 3 for domain, which desynced every domain connection)
-        assert_eq!(vless_atyp_for("1.2.3.4"), 1);
-        assert_eq!(vless_atyp_for("example.com"), 2);
-        assert_eq!(vless_atyp_for("::1"), 3);
+        // 1 = IPv4, 2 = domain, 3 = IPv6 — asserted on the bytes the DIALER
+        // writes (the old test checked a throwaway copy, which is how the
+        // swapped codes shipped green)
+        let enc = |h: &str| {
+            let mut v = Vec::new();
+            push_vless_addr(&mut v, h);
+            v
+        };
+        assert_eq!(enc("1.2.3.4"), vec![1, 1, 2, 3, 4]);
+        assert_eq!(enc("::1"), {
+            let mut want = vec![3u8];
+            want.extend_from_slice(&"::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+            want
+        });
+        let d = enc("example.com");
+        assert_eq!(d[0], 2, "a domain must use ATYP 2");
+        assert_eq!(d[1] as usize, "example.com".len());
+        assert_eq!(&d[2..], b"example.com");
     }
 
     #[test]
     fn uuid_parsing_is_total() {
         assert_eq!(
-            uuid_bytes("11111111-2222-3333-4444-555555555555")[0],
+            uuid_bytes("11111111-2222-3333-4444-555555555555").unwrap()[0],
             0x11
         );
-        // multibyte garbage must not panic
-        let _ = uuid_bytes("éééééééééééééééé");
+        // multibyte garbage must not panic, and must be REFUSED (an all-zero
+        // uuid used to be sent, failing auth with no diagnostic)
+        assert!(uuid_bytes("éééééééééééééééé").is_err());
+        assert!(uuid_bytes("not-a-uuid").is_err());
         // over-long host is refused instead of silently truncated
         assert!(check_host_len(&"a".repeat(300)).is_err());
         assert!(check_host_len("example.com").is_ok());

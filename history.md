@@ -6,6 +6,93 @@
 
 ---
 
+## v4.4.104 — the second pass: regressions from the first, and the leaks behind them
+
+**A fresh review of v4.4.82 found 22 more defects — several of them *caused by*
+the first pass. All fixed. Version math: 82 + 22 fixes = patch 104 (4 features
+in the minor, unchanged).**
+
+### 🔴 Regressions the first pass introduced
+
+1. **Ctrl+Tab / Ctrl+W from a page corrupted the tab state.** The new
+   "act on the sending tab" wrapper restored `w.active` unconditionally, so a
+   forwarded Ctrl+Tab switched the visible tab and then reverted the index
+   (omnibox + navigation pointed at a hidden tab), and Ctrl+W on the last tab
+   left `w.active` past the end — every toolbar button went dead. The wrapper
+   now restores only when the command did not move the active tab, and clamps.
+2. **`suggest` in the web-page allow-list leaked the jar's history.** The
+   command answers with this jar's titles + URLs and evals them into the page,
+   so a hostile site could dump the whole history by probing 2-char prefixes
+   (and reading the reply). It is internal-only now.
+3. **A page could forge hotkeys.** The forwarder accepted synthetic
+   `keydown` events, so any site could open/close tabs and drive the dock. It
+   now requires a trusted event; `vpnopen` is internal-only too.
+4. **The VPN dock swallowed every shortcut.** It takes focus on open and has
+   `USER_JS`, but its forwarded hotkeys had no handler — `chrome_msg` now has a
+   `hotkey` arm (browser windows only).
+5. **"Clear cookies" stopped removing parent-domain cookies** (the subdomain
+   fix flipped the match and dropped the apex case). It now matches the host,
+   its subdomains *and* its parent domain.
+6. **The new probe made working configs fail**: it required reaching
+   1.1.1.1/8.8.8.8/9.9.9.9, and one blackholed target ate the whole budget.
+   Each target now has its own 6s timeout, the config's own server is the last
+   resort, and the error says what actually went wrong.
+7. **The launcher reloaded itself on every page load.** The badge files were
+   added to the shelf fingerprint, and `sites.json` is rewritten on every
+   navigation — so the 2s watcher reloaded the page (eating clicks, resetting
+   the search box and the injected VPN section). Badges are now patched in
+   place (`UserEvent::BadgesChanged`).
+8. **Section re-injection stacked `<script>` nodes and wiped the sparkline**
+   on every VPN state change. The previous injection's scripts are removed and
+   the traffic history lives on `window`.
+9. **The scoped CSS still shipped the ~100 KB `@font-face`** on every
+   injection, and `scope_css` did not recurse into `@media` blocks (nor skip
+   strings/comments while matching braces).
+10. **`strip_at_rule` panicked** on the section CSS's typographic dashes
+    (byte slicing) — introduced and fixed inside this release; the dump test
+    now starts from a clean sandbox so a failed run cannot poison the next.
+
+### 🛡 Deeper fixes
+
+11. **WireGuard endpoints stay text** and are resolved on the pump thread.
+    Resolving in `parse_config` meant a blocking `getaddrinfo` on the UI
+    thread — once per saved row on *every* launcher/dock render.
+12. **The VLESS address-type test now asserts on the bytes the dialer
+    writes** (it used to check a throwaway copy — exactly how the swapped
+    codes shipped green).
+13. **A malformed VLESS UUID is refused** with a message instead of being sent
+    as an all-zero uuid.
+14. **`vpn.json` is created 0600** (the chmod-after-write left a
+    world-readable window).
+15. **`instances.json` read-modify-write is serialized** by a lock file: two
+    jars starting together (or a background recolor racing the UI thread) could
+    drop each other's entries and re-randomize a color.
+16. **Case-only renames work on Windows** (the new "don't inherit a foreign
+    profile" guard compared paths case-sensitively).
+17. **Launch dedupe only records successful launches** (a failed attempt used
+    to swallow the retry) and cannot poison-panic.
+18. **`tabs_sent` is invalidated** when the chrome document is replaced.
+19. **`on_accent` is byte-safe** (a 6-byte non-ASCII accent used to panic).
+20. **The env-lock in tests no longer cascades**: one panicking test took seven
+    unrelated tests down with it, and the read-only-folder test now skips when
+    it runs as root (which is exactly how CI caught it).
+21. **UI matrix additions**: synthetic-keydown rejection and dock hotkey
+    forwarding (91 checks).
+22. **Hotkeys now carry a capability proof.** `e.isTrusted` stops forged
+    *events*, but `window.ipc` is reachable from page JS, so any site could
+    still post `{cmd:'hotkey'}` directly — and `p` toggles the VPN tunnel
+    while `w` closes the tab. Every document now proves a hotkey with a
+    process-wide one-time pad that lives only inside the injected closure
+    (`ui::user_js()`), with a per-document counter so a captured proof can
+    neither be replayed nor extended. A bare post is refused and logged.
+
+### 🧪 Quality
+
+- 71 unit + 4 E2E green, clippy 0 on Linux and windows-gnu, UI matrix
+  **91/91**, `cargo check --target x86_64-pc-windows-gnu --all-targets` clean.
+
+---
+
 ## v4.4.82 — The hardening release: the bugs that were hiding in plain sight
 
 **The user asked for a bug hunt, a UI polish pass and a version bump to 4. We
