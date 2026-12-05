@@ -112,6 +112,9 @@ struct Win {
     pending_dock: Option<bool>,
     /// last-seen jar-shelf fingerprint; focus only reloads when it changes
     shelf_sig: u64,
+    /// the omnibox query the latest in-flight suggestion request carries
+    /// (stale network replies are dropped against it)
+    suggest_q: String,
 }
 
 impl Win {
@@ -445,6 +448,22 @@ enum UserEvent {
     RecolorDone(String),
     /// jar deletion finished on the background thread (name, result)
     DeleteDone(String, Result<(), String>),
+    /// network search suggestions arrived (window, query, items)
+    SuggestReady(WindowId, String, Vec<SugItem>),
+    /// subscription fetch finished (window, url, body | error)
+    SubImported(WindowId, String, Result<String, String>),
+    /// the launcher's jar shelf changed on disk (sig) — reload without focus
+    ShelfChanged(u64),
+}
+
+/// One omnibox suggestion row. `k` = "hist" (this jar's history) or "net"
+/// (the search engine's autocomplete).
+#[derive(serde::Serialize, Clone, Debug)]
+struct SugItem {
+    t: String,
+    /// url for history rows; "" for plain search completions
+    u: String,
+    k: &'static str,
 }
 
 thread_local! {
@@ -578,10 +597,18 @@ fn main() {
     {
         let proxy2 = proxy.clone();
         let vpn2 = vpn.clone();
+        // shelf watching is LAUNCHER-ONLY: a browser jar never lists jars.
+        // The scan runs on THIS thread (never the UI thread) and only fires
+        // when the signature actually changes, so the launcher always shows
+        // jars the moment they appear — no window-focus dance required.
+        let watch_shelf = app.is_launcher;
+        let app2 = app.clone();
         std::thread::Builder::new()
             .name("jarb-vpn-poll".into())
             .spawn(move || {
                 let mut last_state = String::new();
+                let mut last_shelf: u64 = jbl::shelf_signature(&app2);
+                let mut shelf_ticker = 0u32;
                 loop {
                     if let Some(h) = vpn2.current() {
                         let st = h.status();
@@ -595,6 +622,18 @@ fn main() {
                     } else if !last_state.is_empty() {
                         last_state.clear();
                     }
+                    // every ~2s: re-fingerprint the jar folder (a jar was
+                    // sealed by this launcher, or copied in / deleted from
+                    // outside it — both must show up without waiting for a
+                    // focus event)
+                    if watch_shelf && shelf_ticker.is_multiple_of(2) {
+                        let sig = jbl::shelf_signature(&app2);
+                        if sig != last_shelf {
+                            last_shelf = sig;
+                            let _ = proxy2.send_event(UserEvent::ShelfChanged(sig));
+                        }
+                    }
+                    shelf_ticker = shelf_ticker.wrapping_add(1);
                     std::thread::sleep(std::time::Duration::from_millis(1000));
                 }
             })
@@ -675,7 +714,7 @@ fn main() {
         match event {
             Event::UserEvent(UserEvent::ChromeMsg(wid, payload)) => {
                 if let Some(w) = wins.get_mut(&wid) {
-                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
+                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, wid, &payload);
                 }
             }
             Event::UserEvent(UserEvent::TabMeta(hwnd, title, url)) => {
@@ -704,6 +743,10 @@ fn main() {
                                 }
                             }
                             app.site_touch(&url);
+                            // every finished navigation lands in this jar's
+                            // history (Ctrl+H reads it back)
+                            let title = w.tabs[idx].title.clone();
+                            app.history_push(&url, &title);
                         }
                         break;
                     }
@@ -723,35 +766,24 @@ fn main() {
                 if let Some(w) = wins.get_mut(&wid) {
                     let (vpn, vpn_rt) = vpn_ctx();
                     let proxy = current_proxy();
-                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, &payload);
+                    chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, wid, &payload);
                 }
             }
             Event::UserEvent(UserEvent::CreateDone(name, color)) => {
                 // jar sealed (or recolored) on the background thread: refresh
-                // the shelf and celebrate (pulse highlight + toast)
+                // the shelf and celebrate. The pulse + toast + busy-clear
+                // are EMBEDDED in the reloaded page (`fresh` param) — evals
+                // fired right after load_html landed on the OLD document
+                // (WebView2 replaces it asynchronously) and were lost, which
+                // is exactly why a fresh jar could sit in the folder while
+                // the launcher list never showed it.
                 for w in wins.values_mut() {
                     if w.is_launcher {
-                        reload_launcher(&app, w);
-                        // tell the fresh page the seal is done (clears any
-                        // busy button after reloads) + pulse the card
-                        eval(&w.chrome, "document.dispatchEvent(new Event('create-done'));");
-                        let jname = serde_json::to_string(&name).unwrap_or_default();
-                        let _ = color;
-                        eval(
-                            &w.chrome,
-                            &format!(
-                                "(function(){{var c=document.querySelector('[data-name='+{jname}+']'); if(c){{c.classList.add('fresh'); setTimeout(function(){{c.classList.remove('fresh');}},6000);}}}})();",
-                                jname = jname
-                            ),
-                        );
-                        toast(
-                            &w.chrome,
-                            &format!("Jar \u{201c}{}\u{201d} is ready — double-click it to launch", name),
-                            true,
-                        );
+                        reload_launcher(&app, w, Some(&name));
                         break;
                     }
                 }
+                let _ = color;
             }
             Event::UserEvent(UserEvent::CreateFailed(err)) => {
                 for w in wins.values_mut() {
@@ -764,7 +796,7 @@ fn main() {
             Event::UserEvent(UserEvent::RecolorDone(name)) => {
                 for w in wins.values_mut() {
                     if w.is_launcher {
-                        reload_launcher(&app, w);
+                        reload_launcher(&app, w, None);
                         toast(&w.chrome, &format!("\u{201c}{}\u{201d} got a new jar color", name), true);
                         break;
                     }
@@ -775,11 +807,11 @@ fn main() {
                     if w.is_launcher {
                         match result {
                             Ok(()) => {
-                                reload_launcher(&app, w);
+                                reload_launcher(&app, w, None);
                                 toast(&w.chrome, &format!("\u{201c}{}\u{201d} deleted, data folder too", name), true);
                             }
                             Err(e) => {
-                                reload_launcher(&app, w);
+                                reload_launcher(&app, w, None);
                                 toast(&w.chrome, &e, false);
                             }
                         }
@@ -815,6 +847,80 @@ fn main() {
                         };
                         toast(&w.chrome, &msg, ok);
                         break;
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::SuggestReady(wid, q, net)) => {
+                // merge the engine's completions with this jar's history
+                // matches; a reply for a query the user already abandoned is
+                // dropped (suggest_q moved on)
+                if let Some(w) = wins.get_mut(&wid) {
+                    if w.suggest_q == q {
+                        let app_hist = history_suggestions(&app, &q);
+                        let mut items: Vec<SugItem> = Vec::new();
+                        for it in app_hist.into_iter().chain(net) {
+                            if items.iter().any(|x| x.t.eq_ignore_ascii_case(&it.t)) {
+                                continue; // dedupe by text
+                            }
+                            items.push(it);
+                            if items.len() >= 10 {
+                                break;
+                            }
+                        }
+                        let payload = serde_json::to_string(&serde_json::json!({
+                            "q": q, "items": items, "sel": -1,
+                        }))
+                        .unwrap_or_default();
+                        if let Some(t) = w.tabs.get(w.active) {
+                            eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.suggest({});", payload));
+                        }
+                        eval(
+                            &w.chrome,
+                            &format!(
+                                "if(window.JarChrome)JarChrome.setSuggest({},{});",
+                                jstr(&q),
+                                serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+                            ),
+                        );
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::SubImported(wid, url, res)) => {
+                if let Some(w) = wins.get_mut(&wid) {
+                    if w.is_launcher {
+                        match res {
+                        Ok(body) => {
+                            let (added, skipped) = vpn.import_subscription(&body);
+                            // remember the sub URL for one-click re-import
+                            let mut st = app.settings();
+                            st.vpn_sub_url = url.clone();
+                            app.settings_save(&st);
+                            refresh_launcher_vpn(&app, &vpn, w);
+                            let msg = format!(
+                                "Subscription: {} config{} imported{}",
+                                added,
+                                if added == 1 { "" } else { "s" },
+                                if skipped > 0 { format!(", {} skipped (unsupported)", skipped) } else { String::new() }
+                            );
+                            toast(&w.chrome, &msg, true);
+                            eval(&w.chrome, &format!("if(window.SubDone)SubDone({},true);", jstr(&msg)));
+                        }
+                        Err(e) => {
+                            let msg = format!("Subscription failed: {}", e);
+                            toast(&w.chrome, &msg, false);
+                            eval(&w.chrome, &format!("if(window.SubDone)SubDone({},false);", jstr(&msg)));
+                        }
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::ShelfChanged(sig)) => {
+                // the jar shelf changed on disk (a jar was sealed, renamed,
+                // recolored or deleted — possibly by another process). The
+                // launcher reloads without needing a window focus event.
+                for w in wins.values_mut() {
+                    if w.is_launcher && sig != w.shelf_sig {
+                        reload_launcher(&app, w, None);
                     }
                 }
             }
@@ -924,7 +1030,7 @@ fn main() {
                         let sig = jbl::shelf_signature(&app);
                         if sig != w.shelf_sig {
                             w.shelf_sig = sig;
-                            reload_launcher(&app, w);
+                            reload_launcher(&app, w, None);
                         }
                     } else if let Some(t) = w.tabs.get(w.active) {
                         let _ = t.wv.focus();
@@ -986,6 +1092,7 @@ fn open_launcher(
             vpn_dock_was_open: false,
             pending_dock: None,
             shelf_sig: 0,
+            suggest_q: String::new(),
         },
     );
 }
@@ -1041,6 +1148,7 @@ fn open_browser(
         vpn_dock_was_open: false,
         pending_dock: None,
         shelf_sig: jbl::shelf_signature(app),
+        suggest_q: String::new(),
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -1054,6 +1162,7 @@ fn chrome_msg(
     vpn: &Arc<jbl::vpn::VpnService>,
     vpn_rt: &Arc<tokio::runtime::Runtime>,
     w: &mut Win,
+    wid: WindowId,
     payload: &str,
 ) {
     let v: serde_json::Value = match serde_json::from_str(payload) {
@@ -1121,7 +1230,7 @@ fn chrome_msg(
             let _ = std::fs::create_dir_all(&dir);
             open_folder(&dir);
         }
-        "refresh" => reload_launcher(app, w),
+        "refresh" => reload_launcher(app, w, None),
 
         // ---- launcher sections (Jars / VPN / Settings nav) ----
         "secload" => {
@@ -1191,12 +1300,12 @@ fn chrome_msg(
             let new = str_of("newname");
             match jbl::rename_instance(app, old, new, &icon_swapper) {
                 Ok(renamed) => {
-                    reload_launcher(app, w);
+                    reload_launcher(app, w, None);
                     toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d}", renamed), true);
                 }
                 Err(e) => {
                     // reload regardless: a rejected name must visibly revert
-                    reload_launcher(app, w);
+                    reload_launcher(app, w, None);
                     toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
                 }
             }
@@ -1317,6 +1426,125 @@ fn chrome_msg(
             }
         }
 
+        // ---- VPN subscription import ----
+        "vpnsub" => {
+            let url = str_of("url").trim().to_string();
+            if url.is_empty() {
+                toast(&w.chrome, "Paste a subscription URL first", false);
+                return;
+            }
+            // the fetch runs on the VPN runtime (background); replies via
+            // SubImported so the UI never blocks on the network
+            let socks = current_vpn_proxy(vpn).map(|p| match p {
+                ProxyConfig::Socks5(e) => e.port.parse::<u16>().unwrap_or(0),
+                _ => 0,
+            });
+            let proxy_bg = proxy.clone();
+            let url2 = url.clone();
+            vpn_rt.spawn(async move {
+                let res = match socks {
+                    Some(p) if p != 0 => jbl::vpn::httpget::http_get_via_socks(&url2, p).await,
+                    _ => jbl::vpn::httpget::http_get(&url2).await,
+                };
+                let _ = proxy_bg.send_event(UserEvent::SubImported(wid, url2, res));
+            });
+        }
+
+        // ---- omnibox suggestions ----
+        "suggest" => {
+            let q = str_of("q").to_string();
+            w.suggest_q = q.clone();
+            if q.trim().len() < 2 {
+                eval(&w.chrome, "if(window.JarChrome)JarChrome.setSuggest('',[]);");
+                if let Some(t) = w.tabs.get(w.active) {
+                    eval(&t.wv, "if(window.JarBrowser)JarBrowser.suggest(null);");
+                }
+                return;
+            }
+            // instant local half: matches from this jar's history
+            let items = history_suggestions(app, &q);
+            let payload = serde_json::to_string(&serde_json::json!({
+                "q": q, "items": items, "sel": -1,
+            }))
+            .unwrap_or_default();
+            if let Some(t) = w.tabs.get(w.active) {
+                eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.suggest({});", payload));
+            }
+            // network half: the engine's autocomplete, through the tunnel
+            // when one is up (it is often the only way to reach it)
+            let engine = app.engine();
+            let q2 = q.clone();
+            let socks = current_vpn_proxy(vpn).map(|p| match p {
+                ProxyConfig::Socks5(e) => e.port.parse::<u16>().unwrap_or(0),
+                _ => 0,
+            });
+            let proxy_bg = proxy.clone();
+            vpn_rt.spawn(async move {
+                let url = match engine_suggest_url(&engine, &q2) {
+                    Some(u) => u,
+                    None => return,
+                };
+                let body = match socks {
+                    Some(p) if p != 0 => jbl::vpn::httpget::http_get_via_socks(&url, p).await,
+                    _ => jbl::vpn::httpget::http_get(&url).await,
+                };
+                if let Ok(body) = body {
+                    let net = parse_suggest_json(&body);
+                    let _ = proxy_bg.send_event(UserEvent::SuggestReady(wid, q2, net));
+                }
+            });
+        }
+        "sugsel" => {
+            // keyboard selection moved — repaint the overlay highlight
+            let sel = v.get("sel").and_then(|c| c.as_i64()).unwrap_or(-1) as i64;
+            if let Some(t) = w.tabs.get(w.active) {
+                eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.suggestSel({});", sel));
+            }
+        }
+        "sugclose" => {
+            if let Some(t) = w.tabs.get(w.active) {
+                eval(&t.wv, "if(window.JarBrowser)JarBrowser.suggest(null);");
+            }
+        }
+
+        // ---- history ----
+        "history" => {
+            w.render_internal(app, ui::history_page(app), "History");
+        }
+        "clearhistory" => {
+            app.history_clear();
+            w.render_internal(app, ui::history_page(app), "History");
+            toast(&w.chrome, "Browsing history cleared for this jar", true);
+            app.log("cleared history");
+        }
+
+        // ---- theme (light/dark for this jar's internal pages) ----
+        "theme" => {
+            let next = if app.theme() == "dark" { "light" } else { "dark" };
+            app.set_theme(next);
+            let dark = next == "dark";
+            eval(&w.chrome, &format!("if(window.JarChrome)JarChrome.setTheme({});", dark));
+            // re-render the active INTERNAL page themed; web pages keep
+            // their own colors (we never touch the web's styling)
+            if let Some(t) = w.tabs.get(w.active) {
+                if t.url.is_empty() {
+                    let page = match t.title.as_str() {
+                        "Passwords" => ui::vault_page(app),
+                        "Settings" => ui::settings_page(app),
+                        "Site Data" => ui::sitedata_page(app, &collect_cookies(w)),
+                        "History" => ui::history_page(app),
+                        _ => ui::newtab_page(app),
+                    };
+                    w.render_internal(app, page, &t.title.clone());
+                } else {
+                    // a web page: still refresh identity so overlays (the
+                    // suggestion dropdown) restyle immediately
+                    eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.setIdentity({});", app_identity(app)));
+                }
+            }
+            toast(&w.chrome, &format!("Theme: {}", next), true);
+        }
+
         // ---- navigation ----
         "navigate" => {
             let raw = str_of("v");
@@ -1406,7 +1634,7 @@ fn chrome_msg(
             }
             app.set_engine(engine);
             if w.is_launcher {
-                reload_launcher(app, w);
+                reload_launcher(app, w, None);
             } else if w.tabs.get(w.active).map(|t| t.url.is_empty()).unwrap_or(false) {
                 w.render_internal(app, ui::newtab_page(app), "New Tab");
             }
@@ -1617,6 +1845,7 @@ fn rebuild_all_tabs(
                     let cookies = collect_cookies(w);
                     Some(ui::sitedata_page(app, &cookies))
                 }
+                "History" => Some(ui::history_page(app)),
                 _ => None,
             };
             if let Some(html) = page {
@@ -1653,13 +1882,28 @@ fn refresh_dock(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
     }
 }
 
-fn reload_launcher(app: &jbl::App, w: &mut Win) {
+fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
     // only the launcher window ever reloads its own page
     if !w.is_launcher {
         return;
     }
     w.shelf_sig = jbl::shelf_signature(app);
-    let html = ui::launcher_page(app);
+    let mut html = ui::launcher_page(app);
+    if let Some(name) = fresh {
+        // embed the celebration INTO the document: evals fired right after
+        // load_html run on the old document (WebView2 swaps it async) and
+        // die with it — the page itself pulses the card, toasts and clears
+        // the busy create button once it is live
+        let jname = serde_json::to_string(name).unwrap_or_default();
+        html = html.replacen(
+            "</body>",
+            &format!(
+                "<script>window.__jarbFresh={jname};</script></body>",
+                jname = jname
+            ),
+            1,
+        );
+    }
     let _ = w.chrome.load_html(&html);
     eval(
         &w.chrome,
@@ -1668,6 +1912,63 @@ fn reload_launcher(app: &jbl::App, w: &mut Win) {
             app_identity(app)
         ),
     );
+}
+
+/// This jar's history rows matching the omnibox query (title/url/host,
+/// case-insensitive, newest first, capped).
+fn history_suggestions(app: &jbl::App, q: &str) -> Vec<SugItem> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    app.history()
+        .into_iter()
+        .filter(|h| {
+            h.title.to_lowercase().contains(&q)
+                || h.url.to_lowercase().contains(&q)
+                || h.host.to_lowercase().contains(&q)
+        })
+        .take(4)
+        .map(|h| SugItem { t: h.title, u: h.url, k: "hist" })
+        .collect()
+}
+
+/// The autocomplete endpoint per search engine (all reply
+/// `[query, [suggestions...]]`-shaped JSON, fetched from Rust so CORS
+/// never applies).
+fn engine_suggest_url(engine: &str, q: &str) -> Option<String> {
+    let q = jbl::url_encode(q);
+    Some(match engine {
+        "google" => format!("https://suggestqueries.google.com/complete/search?client=firefox&q={q}"),
+        "bing" => format!("https://api.bing.com/osjson.aspx?query={q}"),
+        "duckduckgo" => format!("https://duckduckgo.com/ac/?type=list&q={q}"),
+        "youtube" => {
+            format!("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}")
+        }
+        "wikipedia" => {
+            format!("https://en.wikipedia.org/w/api.php?action=opensearch&limit=8&search={q}")
+        }
+        _ => return None,
+    })
+}
+
+/// `[q, [s1, s2, ...]]` -> the suggestion strings (capped at 8).
+fn parse_suggest_json(body: &str) -> Vec<SugItem> {
+    let v: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    v.get(1)
+        .and_then(|l| l.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .take(8)
+                .map(|s| SugItem { t: s.to_string(), u: String::new(), k: "net" })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn collect_cookies(w: &Win) -> Vec<(String, String, bool)> {
@@ -1756,11 +2057,12 @@ fn tab_msg(
         // the VPN page lives in a tab: its commands arrive via TabMsg and must
         // re-dispatch through chrome_msg like the other internal pages
         | "vpn" | "vpntoggle" | "vpnclose" | "vpnopen" | "vpnconnect" | "vpndisconnect"
-        | "vpndelete" | "vpnconnectsaved" => {
+        | "vpndelete" | "vpnconnectsaved" | "vpnsub"
+        | "history" | "clearhistory" | "theme" | "suggest" | "sugsel" | "sugclose" => {
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {
-                chrome_msg(app, &proxy, &vpn, &vpn_rt, w, payload);
+                chrome_msg(app, &proxy, &vpn, &vpn_rt, w, wid, payload);
             }
             return;
         }

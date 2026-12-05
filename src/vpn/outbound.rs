@@ -5,7 +5,7 @@
 //! tokio streams for socks5/trojan/vless, and a custom WG socket for the
 //! WireGuard engine.
 
-use crate::vpn::config::{Config, ConfigKind, TlsConf};
+use crate::vpn::config::{Config, ConfigKind, TlsConf, Transport};
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
@@ -117,6 +117,36 @@ async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
 }
 
 // ----------------------------------------------------------------- TLS base
+
+/// plain TCP connect to the config's server (the no-TLS carrier path)
+async fn tcp_connect(cfg: &Config) -> Result<tokio::net::TcpStream, DialError> {
+    let addr = (cfg.server.as_str(), cfg.port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {}: {}", cfg.server, e))?
+        .next()
+        .ok_or("no address for server")?;
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
+        .await
+        .map_err(|_| "server connect timeout".to_string())?
+        .map_err(|e| format!("server connect: {}", e))?;
+    let _ = tcp.set_nodelay(true);
+    Ok(tcp)
+}
+
+/// The carrier + transport layer every TLS-based protocol rides on:
+/// TCP, optional TLS, then an HTTP Upgrade when the link is `type=ws`
+/// (the CDN-friendly form most subscriptions actually carry).
+async fn carrier(cfg: &Config) -> Result<Box<dyn Stream>, DialError> {
+    let s: Box<dyn Stream> = match cfg.tls.as_ref() {
+        Some(tls) => Box::new(tls_connect(cfg, tls).await?),
+        None => Box::new(tcp_connect(cfg).await?),
+    };
+    if let Transport::Ws { path, host } = &cfg.transport {
+        let ws = crate::vpn::ws::upgrade(s, path, host).await?;
+        return Ok(Box::new(ws));
+    }
+    Ok(s)
+}
 
 async fn tls_connect(
     cfg: &Config,
@@ -238,12 +268,15 @@ fn trojan_request(password: &str, target: &Target) -> Vec<u8> {
 async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::AsyncWriteExt;
 
-    let tls = cfg.tls.as_ref().ok_or("trojan without tls")?;
-    let mut s = tls_connect(cfg, tls).await?;
+    // trojan is always TLS-carried (a bare-TCP trojan link is malformed)
+    if cfg.tls.is_none() {
+        return Err("trojan without tls".into());
+    }
+    let mut s = carrier(cfg).await?;
     let req = trojan_request(&cfg.password, target);
     s.write_all(&req).await.map_err(|e| e.to_string())?;
     // trojan sends nothing back before data — the stream is ready
-    Ok(Box::new(s))
+    Ok(s)
 }
 
 // ----------------------------------------------------------------- VLESS
@@ -251,21 +284,7 @@ async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
 async fn dial_vless(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut s: VpnStream = if let Some(tls) = cfg.tls.as_ref() {
-        Box::new(tls_connect(cfg, tls).await?)
-    } else {
-        let addr = (cfg.server.as_str(), cfg.port)
-            .to_socket_addrs()
-            .map_err(|e| format!("resolve {}: {}", cfg.server, e))?
-            .next()
-            .ok_or("no address for server")?;
-        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
-            .await
-            .map_err(|_| "server connect timeout".to_string())?
-            .map_err(|e| format!("server connect: {}", e))?;
-        let _ = tcp.set_nodelay(true);
-        Box::new(tcp)
-    };
+    let mut s: Box<dyn Stream> = carrier(cfg).await?;
 
     // VLESS request: ver(1) uuid(16) addonLen(1) cmd(1) port(2) addrType(1)
     // addr(len+bytes); then payload flows both ways.

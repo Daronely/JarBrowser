@@ -97,7 +97,7 @@ fn mix_hex(a: &str, b: &str, t: f64) -> String {
 
 // ----------------------------------------------------- inline SVG icons
 /// Inline SVG icons (stroke-based, inherit currentColor). Replaces emoji.
-fn icon(name: &str, size: u32) -> String {
+pub(crate) fn icon(name: &str, size: u32) -> String {
     let s = size.to_string();
     let body = match name {
         "key" => r#"<rect x="2" y="7" width="8" height="8" rx="2"/><path d="m10 11 9-4m-3 1v4"/>"#,
@@ -118,6 +118,10 @@ fn icon(name: &str, size: u32) -> String {
         "fwd" => r#"<path d="M9 6l6 6-6 6"/>"#,
         "reload" => r#"<path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/>"#,
         "gear" => r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9z"/>"#,
+        "history" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/><path d="M3.5 9A9 9 0 1 1 5 16.5L3 15"/>"#,
+        "sun" => r#"<circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.6 4.6l1.7 1.7M17.7 17.7l1.7 1.7M4.6 19.4l1.7-1.7M17.7 6.3l1.7-1.7"/>"#,
+        "moon" => r#"<path d="M20.6 14.2A8.6 8.6 0 0 1 9.8 3.4a8.6 8.6 0 1 0 10.8 10.8z"/>"#,
+        "download" => r#"<path d="M12 3v12m0 0 5-5m-5 5-5-5"/><path d="M4 19h16"/>"#,
         _ => r#"<circle cx="12" cy="12" r="9"/>"#,
     };
     format!(
@@ -140,6 +144,8 @@ fn lighten(hex: &str) -> String {
 }
 
 /// Shared page shell: fonts, tokens, buttons — light theme, English, LTR.
+/// Every token below has a dark twin in `shell_dark`, so page CSS written
+/// against the tokens themes for free (light/dark per jar).
 pub fn shell(title: &str, accent: &str, extra: &str) -> String {
     // precomputed color-mix replacements (WebKitGTK-safe)
     let a_soft = mix_hex(accent, "#FFFFFF", 0.88);
@@ -155,6 +161,10 @@ pub fn shell(title: &str, accent: &str, extra: &str) -> String {
 :root {{ --focus: #1a6fee;
   --jb:{a}; --jb-soft:{a_soft}; --jb-tint:{a_tint};
   --ink:#1a2333; --sub:#69758f; --line:#e6eaf2; --bg:#f8fafd; --card:#ffffff;
+  --soft:#eef1f7; --soft-h:#e4e9f4; --code-bg:#eef1f7;
+  --input-bg:#ffffff; --input-line:#d8ddec;
+  --btn-line:#d4dbe9; --btn-hover:#f0f3fa;
+  --row-bg:#fbfcfe; --glyph-bg:#EEF1F7; --glyph-ink:{a_tint};
   --radius:14px;
 }}
 * {{ box-sizing:border-box; }}
@@ -166,22 +176,22 @@ body {{
   -webkit-font-smoothing:antialiased; font-size:15px; line-height:1.55;
 }}
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
-code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padding:1px 6px; border-radius:6px; font-size:.85em; }}
+code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg); padding:1px 6px; border-radius:6px; font-size:.85em; }}
 ::selection {{ background:{a_sel}; }}
 .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
 .btn:active {{ transform:scale(.97); }}
 .btn {{
-  font:inherit; font-weight:560; cursor:pointer; border:1px solid var(--line);
-  background:#fff; color:var(--ink); border-radius:10px; padding:9px 16px;
+  font:inherit; font-weight:560; cursor:pointer; border:1px solid var(--btn-line);
+  background:var(--card); color:var(--ink); border-radius:10px; padding:9px 16px;
   transition:background .13s,border-color .13s,transform .05s;
   display:inline-flex; align-items:center; gap:7px;
 }}
-.btn:hover {{ background:#f0f3fa; border-color:#d4dbe9; }}
+.btn:hover {{ background:var(--btn-hover); border-color:var(--btn-line); }}
 .btn:active {{ transform:translateY(1px); }}
 .btn.primary {{ background:var(--jb); border-color:var(--jb); color:#fff; box-shadow:0 6px 16px {a_sh}; }}
 .btn.primary:hover {{ filter:brightness(1.05); }}
 .btn.ghost {{ border-color:transparent; background:transparent; color:var(--sub); }}
-.btn.ghost:hover {{ background:#eef1f7; color:var(--ink); }}
+.btn.ghost:hover {{ background:var(--soft); color:var(--ink); }}
 .btn.danger {{ color:#b3261e; }}
 .btn.danger:hover {{ background:#fcebeb; border-color:#f1c6c3; }}
 .card {{ background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
@@ -203,15 +213,20 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#eef1f7; padd
 pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
     let a_sel = rgba_of(accent, 0.40);
     let a_ring = rgba_of(accent, 0.16);
-    #[allow(unused_variables)]
     let a_glow = rgba_of(accent, 0.07);
+    let a_soft = mix_hex(accent, "#0d1117", 0.86);
+    let a_tint = mix_hex(accent, "#FFFFFF", 0.25);
     format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{}</title>
 <style>
 @font-face {{ font-family:'InterVar'; src:url(data:font/woff2;base64,{}) format('woff2'); font-weight:100 900; }}
 :root {{ --focus: #1a6fee;
-  --jb:{a}; --jb-ring:{a_ring};
+  --jb:{a}; --jb-soft:{a_soft}; --jb-tint:{a_tint}; --jb-ring:{a_ring};
   --ink:#e6edf3; --sub:#8b98ab; --line:#1e2530; --bg:#0d1117; --card:#11161f;
+  --soft:#1a2130; --soft-h:#232c3c; --code-bg:#161b26;
+  --input-bg:#12161f; --input-line:#202836;
+  --btn-line:#262f3e; --btn-hover:#1a2130;
+  --row-bg:#131924; --glyph-bg:#1a2130; --glyph-ink:{a_tint};
   --radius:16px;
 }}
 * {{ box-sizing:border-box; }}
@@ -226,13 +241,34 @@ body {{
   background-attachment:fixed;
 }}
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
-code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padding:1px 6px; border-radius:6px; font-size:.85em; }}
+code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg); padding:1px 6px; border-radius:6px; font-size:.85em; }}
 ::selection {{ background:{a_sel}; }}
+.btn {{ transition:background .12s, border-color .12s, transform .1s; }}
+.btn:active {{ transform:scale(.97); }}
+.btn {{
+  font:inherit; font-weight:560; cursor:pointer; border:1px solid var(--btn-line);
+  background:var(--card); color:var(--ink); border-radius:10px; padding:9px 16px;
+  transition:background .13s,border-color .13s,transform .05s;
+  display:inline-flex; align-items:center; gap:7px;
+}}
+.btn:hover {{ background:var(--btn-hover); border-color:#313d51; }}
+.btn:active {{ transform:translateY(1px); }}
+.btn.primary {{ background:var(--jb); border-color:var(--jb); color:#0c0f14; box-shadow:0 6px 18px -6px {a_ring}; }}
+.btn.primary:hover {{ filter:brightness(1.08); }}
+.btn.ghost {{ border-color:transparent; background:transparent; color:var(--sub); }}
+.btn.ghost:hover {{ background:var(--soft); color:var(--ink); }}
+.btn.danger {{ color:#ff8f85; }}
+.btn.danger:hover {{ background:#241316; border-color:#5b2a28; }}
+.card {{ background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:22px 24px; box-shadow:0 1px 0 rgba(255,255,255,.02) inset, 0 18px 44px -24px rgba(0,0,0,.7); }}
+.hint {{ color:var(--sub); font-size:.84rem; margin:6px 0 0; }}
 {extra}
 </style></head><body>"#,
         esc(title),
         FONT_B64,
         a = accent,
+        a_soft = a_soft,
+        a_tint = a_tint,
         a_sel = a_sel,
         a_ring = a_ring,
         a_glow = a_glow,
@@ -240,14 +276,30 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:#161b26; padd
     )
 }
 
+/// Pick the shell by the jar's theme ("dark" or light default).
+pub fn shell_themed(app: &jbl::App, title: &str, accent: &str, extra: &str) -> String {
+    match app.theme() {
+        "dark" => shell_dark(title, accent, extra),
+        _ => shell(title, accent, extra),
+    }
+}
+
 pub fn identity_js(app: &jbl::App) -> String {
     format!(
-        "JarBrowser.setIdentity({{name:{},colorHex:{},colorIdx:{},profile:{},isLauncher:{}}});",
+        "JarBrowser.setIdentity({{name:{},colorHex:{},colorIdx:{},profile:{},isLauncher:{},dark:{},engineLabel:{}}});",
         json(app.name.as_str()),
         json(jbl::color_hex(app.color)),
         app.color,
         json(app.profile.to_string_lossy().as_ref()),
-        app.is_launcher
+        app.is_launcher,
+        app.theme() == "dark",
+        json(
+            jbl::ENGINES
+                .iter()
+                .find(|(k, _, _)| *k == app.engine())
+                .map(|(_, l, _)| *l)
+                .unwrap_or("web")
+        ),
     )
 }
 
@@ -757,6 +809,24 @@ document.addEventListener('create-done', function () {{
   var el = document.querySelector('[data-cmd="create"].busy');
   if (el) {{ el.classList.remove('busy'); el.innerHTML = el.dataset.old; }}
 }});
+// the reload after "create done" embeds window.__jarbFresh in this document
+// (Rust-side evals fired after load_html died with the previous document —
+// the celebration used to vanish along with the busy button reset). Runs
+// slightly deferred so the grid has rendered.
+setTimeout(function () {{
+  if (!window.__jarbFresh) return;
+  var name = window.__jarbFresh;
+  var card = null;
+  try {{ card = document.querySelector('.card[data-name="' + CSS.escape(name) + '"]'); }} catch (e) {{}}
+  if (card) {{
+    card.classList.add('fresh');
+    setTimeout(function () {{ card.classList.remove('fresh'); }}, 6000);
+  }}
+  var busy = document.querySelector('[data-cmd="create"].busy');
+  if (busy) {{ busy.classList.remove('busy'); busy.innerHTML = busy.dataset.old; }}
+  JarBrowser.toast('Jar "' + name + '" is ready — double-click it to launch', true);
+  document.dispatchEvent(new Event('create-done'));
+}}, 250);
 </script></body></html>"#,
         page = page,
         body = body,
@@ -773,70 +843,88 @@ document.addEventListener('create-done', function () {{
 /// never loses its place. See `vpn_page`.
 pub fn chrome_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
-    let extra = r#"
-html,body { height:100%; }
-#jbc { position:fixed; inset:0; display:flex; flex-direction:column;
-  background:#0e131c; font-size:13px; }
+    let a_ring = rgba_of(accent, 0.22);
+    let extra = format!(
+        r#"
+html,body {{ height:100%; }}
+#jbc {{ position:fixed; inset:0; display:flex; flex-direction:column;
+  background:#0e131c; font-size:13px; }}
 /* tab strip (scrolls when tabs overflow — they used to vanish off-edge) */
-#tabs { display:flex; align-items:flex-end; gap:4px; padding:7px 10px 0; overflow-x:auto; overflow-y:hidden;
+#tabs {{ display:flex; align-items:flex-end; gap:4px; padding:7px 10px 0; overflow-x:auto; overflow-y:hidden;
   scrollbar-width:thin; scrollbar-color:#2c3546 transparent;
-  background:linear-gradient(#0e131c,#0e131c); }
-#tabs::-webkit-scrollbar { height:4px; }
-#tabs::-webkit-scrollbar-thumb { background:#2c3546; border-radius:4px; }
-#tabs::-webkit-scrollbar-track { background:transparent; }
+  background:linear-gradient(#0e131c,#0e131c); }}
+#tabs::-webkit-scrollbar {{ height:4px; }}
+#tabs::-webkit-scrollbar-thumb {{ background:#2c3546; border-radius:4px; }}
+#tabs::-webkit-scrollbar-track {{ background:transparent; }}
 /* hand cursor on every clickable control */
 button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
-[data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo { cursor:pointer; }
-.tab { display:flex; align-items:center; gap:8px; height:34px; flex:0 1 208px; min-width:88px;
+[data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo {{ cursor:pointer; }}
+.tab {{ display:flex; align-items:center; gap:8px; height:34px; flex:0 1 208px; min-width:88px;
   padding:0 5px 0 13px; border-radius:10px 10px 0 0; background:#161c28; color:#7e8ba0;
   cursor:pointer; user-select:none;
-  transition:background .13s, color .13s, box-shadow .13s; }
-.tab:hover { background:#1c2331; color:#a5b1c4; }
-.tab.on { background:#171f2e; color:#e8eef6; box-shadow:inset 0 -2px 0 0 var(--jb), inset 0 1px 0 rgba(255,255,255,.05);
-  font-weight:600; }
-.tab .fav { width:16px; height:16px; border-radius:5px; background:var(--c); opacity:.85;
-  color:#0c0f14; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
-.tab .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }
-.tab .x { width:20px; height:20px; border-radius:6px; border:none; background:transparent;
+  transition:background .13s, color .13s, box-shadow .13s, transform .13s; }}
+.tab:hover {{ background:#1c2331; color:#a5b1c4; transform:translateY(-1px); }}
+.tab.on {{ background:linear-gradient(170deg,#1a2334,#171f2e); color:#e8eef6;
+  box-shadow:inset 0 -2px 0 0 var(--jb), inset 0 1px 0 rgba(255,255,255,.05);
+  font-weight:600; transform:none; }}
+.tab .fav {{ width:16px; height:16px; border-radius:5px; background:var(--c); opacity:.85;
+  color:#0c0f14; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0; }}
+.tab .t {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }}
+.tab .x {{ width:20px; height:20px; border-radius:6px; border:none; background:transparent;
   color:#7e8ba0; flex-shrink:0; display:none; padding:0;
-  align-items:center; justify-content:center; font:inherit; }
-.tab .x svg { display:block; }
-.tab:hover .x, .tab.on .x { display:block; }
-.tab .x:hover { background:#313b4e; color:#d7dfe9; }
-.tab .x:active { transform:scale(.86); }
-#newtab { width:32px; height:28px; border-radius:8px; text-align:center;
+  /* display:none -> display:flex (was block): switching to block killed the
+     flex centering, so the hover square sat off-center with the X top-left */
+  align-items:center; justify-content:center; font:inherit; }}
+.tab .x svg {{ display:block; }}
+.tab:hover .x, .tab.on .x {{ display:flex; }}
+.tab .x:hover {{ background:#313b4e; color:#d7dfe9; }}
+.tab .x:active {{ transform:scale(.86); }}
+#newtab {{ width:32px; height:28px; border-radius:8px; text-align:center;
   display:flex; align-items:center; justify-content:center; align-self:center; flex-shrink:0;
-  color:#7e8ba0; background:transparent; border:none; font:inherit; cursor:pointer; }
-#newtab:hover { background:#1c2331; color:#e8eef6; }
-#newtab:active { transform:scale(.92); }
-/* toolbar */
-#bar { display:flex; align-items:center; gap:4px; background:#171f2e; padding:7px 10px;
-  box-shadow:0 1px 0 #0a0d13, 0 2px 12px rgba(0,0,0,.25); }
-.nav { width:36px; height:36px; border-radius:10px; border:none; background:transparent;
-  transition:background .13s, transform .1s;
-  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:16px; }
-.nav:hover { background:#212a3c; color:#e8eef6; }
-.nav:active { transform:scale(.9); }
-#omni { flex:1; display:flex; align-items:center; gap:9px; height:40px;
+  color:#7e8ba0; background:transparent; border:none; font:inherit; cursor:pointer;
+  transition:background .13s, color .13s, transform .1s; }}
+#newtab:hover {{ background:#1c2331; color:#e8eef6; }}
+#newtab:active {{ transform:scale(.92); }}
+/* toolbar — liquid glass: translucent over the tab strip edge, blur when the
+   engine supports it, solid fallback first (WebKitGTK parses what it can) */
+#bar {{ display:flex; align-items:center; gap:4px; padding:7px 10px;
+  background:#171f2e; background:rgba(23,31,46,.92);
+  -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
+  box-shadow:0 1px 0 #0a0d13, 0 2px 12px rgba(0,0,0,.25), 0 1px 0 rgba(255,255,255,.03) inset; }}
+.nav {{ width:36px; height:36px; border-radius:10px; border:none; background:transparent;
+  transition:background .13s, transform .1s, color .13s;
+  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:16px; }}
+.nav:hover {{ background:#212a3c; color:#e8eef6; }}
+.nav:active {{ transform:scale(.9); }}
+#omni {{ flex:1; display:flex; align-items:center; gap:9px; height:40px;
   background:#0f141f; border-radius:999px; padding:0 5px 0 16px;
-  border:1.5px solid #1e2634; transition:background .15s,border-color .15s,box-shadow .15s; }
-#omni:focus-within { background:#0c1018; border-color:var(--jb);
-  box-shadow:0 0 0 4px var(--jb-ring); }
-#omni svg { color:#5d6980; flex-shrink:0; }
-#url { flex:1; min-width:0; border:none; outline:none; background:transparent;
-  font:inherit; font-size:13.5px; color:#e8eef6; }
-#url::placeholder { color:#566070; }
-.act { width:36px; height:36px; border-radius:10px; border:none; background:transparent;
-  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:15px; }
-.act:hover { background:#212a3c; color:#e8eef6; }
-.act:active { transform:scale(.9); }
-.act.on { background:var(--jb); color:#0c0f14; }
-#jarbtn { display:flex; align-items:center; gap:7px; padding:4px 14px 4px 5px; border-radius:999px;
+  border:1.5px solid #1e2634; position:relative;
+  transition:background .15s,border-color .15s,box-shadow .25s; }}
+#omni:focus-within {{ background:#0c1018; border-color:var(--jb);
+  box-shadow:0 0 0 4px {a_ring}, 0 8px 24px -12px {a_ring}; }}
+#omni svg {{ color:#5d6980; flex-shrink:0; }}
+#url {{ flex:1; min-width:0; border:none; outline:none; background:transparent;
+  font:inherit; font-size:13.5px; color:#e8eef6; }}
+#url::placeholder {{ color:#566070; }}
+.act {{ width:36px; height:36px; border-radius:10px; border:none; background:transparent;
+  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:15px;
+  transition:background .13s, color .13s, transform .1s; }}
+.act:hover {{ background:#212a3c; color:#e8eef6; }}
+.act:active {{ transform:scale(.9); }}
+.act.on {{ background:var(--jb); color:#0c0f14; }}
+#theme .ic-sun {{ display:none; }}
+#theme.on .ic-sun {{ display:block; }}
+#theme.on .ic-moon {{ display:none; }}
+#jarbtn {{ display:flex; align-items:center; gap:7px; padding:4px 14px 4px 5px; border-radius:999px;
   background:#0f141f; border:1px solid #1e2634; font-weight:620; font-size:12px; color:#dbe3ec;
-  transition:border-color .13s; }
-#jarbtn:hover { border-color:var(--jb); }
-"#;
+  transition:border-color .13s, box-shadow .13s; }}
+#jarbtn:hover {{ border-color:var(--jb); box-shadow:0 6px 18px -10px {a_ring}; }}
+"#,
+        a_ring = a_ring,
+    );
 
+    // both theme icons ride in the button; CSS shows the one that applies
+    let itheme = format!("{}{}", icon("moon", 15), icon("sun", 15));
     format!(
         r#"{shell}<div id="jbc">
   <div id="tabs"></div>
@@ -849,7 +937,9 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
       <input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"/>
     </div>
     <button class="act" id="vpn" title="VPN panel (Ctrl+P)">{ivpn}</button>
+    <button class="act" id="history" title="History (Ctrl+H)">{ihist}</button>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
+    <button class="act" id="theme" title="Light / dark theme">{itheme}</button>
     <button class="act" id="settings" title="Settings">{igear}</button>
     <button id="jarbtn" title="New tab (home page)">{jar}<span>{name}</span></button>
   </div>
@@ -858,9 +948,17 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 {ident}
 JarBrowser.bind(document);
 var TABS=[], ACTIVE=0;
+// ---- omnibox suggestions state (the dropdown itself renders in the ACTIVE
+// TAB webview — the chrome strip is only 96px tall and clips; the overlay
+// lives at the top of the page area, right under the omnibox) ----
+var SUG=[], SUG_SEL=-1, sugTimer=null;
 function el(i){{ return document.getElementById(i); }}
 function esc(s){{ return String(s==null?'':s).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}}); }}
 function letter(u){{ try{{ var h=new URL(u).hostname.replace('www.',''); return (h[0]||'+').toUpperCase(); }}catch(e){{ return '+'; }} }}
+function closeSug(){{
+  SUG=[]; SUG_SEL=-1;
+  JarBrowser.send({{cmd:'sugclose'}});
+}}
 function render(){{
   var box = el('tabs'); box.innerHTML='';
   for (var i=0;i<TABS.length;i++){{
@@ -878,7 +976,14 @@ function render(){{
 JarChrome = {{
   setTabs: function (t,a) {{ TABS=t||[]; ACTIVE=a||0; render(); }},
   focusOmni: function () {{ var u=el('url'); u.focus(); u.select(); }},
-  setVpn: function (on) {{ el('vpn').classList.toggle('on', !!on); }}
+  setVpn: function (on) {{ el('vpn').classList.toggle('on', !!on); }},
+  setTheme: function (dark) {{ el('theme').classList.toggle('on', !!dark); }},
+  // Rust replies with (q, items of t/u/k) — mirror for keyboard fill; the
+  // dropdown DOM itself is rendered by Rust into the active tab webview.
+  setSuggest: function (q, items) {{
+    if (el('url').value !== q) return; // stale reply: the user kept typing
+    SUG = items || []; SUG_SEL = -1;
+  }}
 }};
 document.addEventListener('click', function (e) {{
   var x = e.target.closest ? e.target.closest('[data-x]') : null;
@@ -896,11 +1001,13 @@ document.addEventListener('click', function (e) {{
   if (id==='fwd') {{ JarBrowser.send({{cmd:'forward'}}); return; }}
   if (id==='reload') {{ JarBrowser.send({{cmd:'reload'}}); return; }}
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
+  if (id==='history') {{ JarBrowser.send({{cmd:'history'}}); return; }}
   if (id==='vpn') {{ JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
+  if (id==='theme') {{ JarBrowser.send({{cmd:'theme'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
   if (id==='jarbtn') {{ JarBrowser.send({{cmd:'home'}}); return; }}
 }});
-// middle-click on a tab closes it (Chrome muscle memory)
+// middle click on a tab closes it (Chrome muscle memory)
 document.addEventListener('mouseup', function (e) {{
   if (e.button !== 1) return;
   var tab = e.target.closest ? e.target.closest('.tab') : null;
@@ -913,14 +1020,39 @@ document.addEventListener('mouseup', function (e) {{
 document.addEventListener('auxclick', function (e) {{
   if (e.button === 1) e.preventDefault();
 }});
-function go(){{ var v=el('url').value; if(v&&v.trim()) JarBrowser.send({{cmd:'navigate', v:v}}); el('url').blur(); }}
+function go(){{ var v=el('url').value; if(v&&v.trim()) JarBrowser.send({{cmd:'navigate', v:v}}); el('url').blur(); closeSug(); }}
 el('url').addEventListener('keydown', function(e){{
+  // ---- suggestion keyboard navigation (Chrome-style) ----
+  if (SUG.length && (e.key==='ArrowDown' || e.key==='ArrowUp')) {{
+    e.preventDefault();
+    var d = e.key==='ArrowDown' ? 1 : -1;
+    SUG_SEL = (SUG_SEL + d + SUG.length) % SUG.length;
+    this.value = SUG[SUG_SEL].t;
+    JarBrowser.send({{cmd:'sugsel', sel:SUG_SEL}});
+    return;
+  }}
   if (e.key==='Enter') go();
   if (e.key==='Escape') {{ // restore the real url of the active tab, blur
     e.preventDefault();
     if (TABS[ACTIVE]) el('url').value = TABS[ACTIVE].url || '';
     el('url').blur();
+    closeSug();
   }}
+}});
+// typing in the omnibox asks Rust for suggestions (debounced 160ms — every
+// keystroke would flood the engine's API and IPC)
+el('url').addEventListener('input', function () {{
+  clearTimeout(sugTimer);
+  var v = this.value;
+  sugTimer = setTimeout(function () {{
+    if (v.trim().length >= 2) JarBrowser.send({{cmd:'suggest', q:v}});
+    else closeSug();
+  }}, 160);
+}});
+// blur closes the dropdown — delayed: the click on a suggestion in the page
+// overlay must win the race (its mousedown preventDefaults focus stealing)
+el('url').addEventListener('blur', function () {{
+  setTimeout(function () {{ if (document.activeElement !== el('url')) closeSug(); }}, 220);
 }});
 // dblclick in the omnibox selects the whole thing (Chrome behavior)
 el('url').addEventListener('dblclick', function(){{ this.select(); }});
@@ -928,7 +1060,7 @@ el('url').addEventListener('dblclick', function(){{ this.select(); }});
 document.addEventListener('keydown', function(e){{
   if (e.key!=='Enter' && e.key!==' ') return;
   var b = e.target.closest ? e.target.closest('button') : null;
-  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='settings'||b.id==='newtab'||b.id==='jarbtn')) {{
+  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='history'||b.id==='theme'||b.id==='settings'||b.id==='newtab'||b.id==='jarbtn')) {{
     if (e.key===' ') e.preventDefault();
     b.click();
   }}
@@ -955,18 +1087,21 @@ window.addEventListener('keydown', function(e){{
   if (c && e.key==='t') {{ e.preventDefault(); JarBrowser.send({{cmd:'newtab'}}); }}
   if (c && e.key==='w') {{ e.preventDefault(); JarBrowser.send({{cmd:'closetab', idx:ACTIVE}}); }}
   if (c && e.key==='j') {{ e.preventDefault(); JarBrowser.send({{cmd:'vault'}}); }}
+  if (c && e.key==='h') {{ e.preventDefault(); JarBrowser.send({{cmd:'history'}}); }}
   if (c && e.key==='p') {{ e.preventDefault(); JarBrowser.send({{cmd:'vpntoggle'}}); }}
   if (c && e.key==='r') {{ e.preventDefault(); JarBrowser.send({{cmd:'reload'}}); }}
   if (e.altKey && e.key==='ArrowLeft') {{ e.preventDefault(); JarBrowser.send({{cmd:'back'}}); }}
   if (e.altKey && e.key==='ArrowRight') {{ e.preventDefault(); JarBrowser.send({{cmd:'forward'}}); }}
 }});
 </script></body></html>"#,
-        shell = shell_dark("chrome", accent, extra),
+        shell = shell_dark("chrome", accent, &extra),
         ident = identity_js(app),
         jar = jar_svg(accent, 26),
         name = esc(&app.name),
         ivault = icon("key", 15),
         ivpn = icon("bolt", 15),
+        ihist = icon("history", 15),
+        itheme = itheme,
         iback = icon("back", 16),
         ifwd = icon("fwd", 16),
         ireload = icon("reload", 16),
@@ -974,14 +1109,19 @@ window.addEventListener('keydown', function(e){{
     )
 }
 
+
 // ================================================================ NEW TAB
 
-/// The start page shown in new tabs.
+/// The start page shown in new tabs. Themes with the jar: light is a soft
+/// studio gradient, dark is an aurora with glassy quick buttons.
 pub fn newtab_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let engine = app.engine();
     let vault_n = app.vault().len();
     let sites_n = app.sites().len();
+    let dark = app.theme() == "dark";
+    let a_glow = rgba_of(accent, if dark { 0.16 } else { 0.10 });
+    let a_glow2 = rgba_of(accent, if dark { 0.10 } else { 0.05 });
 
     let mut chips = String::new();
     for (k, label, _u) in jbl::ENGINES.iter() {
@@ -991,33 +1131,60 @@ pub fn newtab_page(app: &jbl::App) -> String {
         ));
     }
 
-    let extra = r#"
-.start { min-height:100vh; display:flex; align-items:center; justify-content:center;
-  background:radial-gradient(1100px 480px at 50% -8%, rgba(127,127,127,.10), transparent), #f7f9fd; }
-.inner { text-align:center; padding:44px 24px; width:620px; max-width:94vw; }
-.logo { filter:drop-shadow(0 14px 30px rgba(0,0,0,.25)); }
-h1 { margin:16px 0 3px; font-size:29px; }
-.sub { color:var(--sub); font-size:.9rem; margin:0 0 28px; }
-.qwrap { position:relative; }
-#q { width:100%; font:inherit; font-size:16.5px; padding:15px 54px 15px 21px;
-  border:2px solid #dbe0ea; border-radius:15px; outline:none; background:#fff;
-  transition:border-color .15s, box-shadow .15s; }
-#q:focus { border-color:var(--jb); box-shadow:0 0 0 4px rgba(127,127,127,.15); }
-.qwrap svg { position:absolute; right:19px; top:50%; transform:translateY(-50%); color:#9aa3b2; }
-.engines { display:flex; gap:6px; justify-content:center; margin-top:14px; flex-wrap:wrap; }
-.eng { padding:6px 15px; border-radius:999px; background:#eef1f7; color:#47536b;
+    let extra = format!(
+        r#"
+.start {{ min-height:100vh; display:flex; align-items:center; justify-content:center;
+  background:radial-gradient(1100px 480px at 50% -8%, {a_glow}, transparent),
+             radial-gradient(800px 400px at 8% 100%, {a_glow2}, transparent), var(--bg);
+  position:relative; overflow:hidden; }}
+.aurora {{ position:fixed; inset:-20%; pointer-events:none; opacity:.55;
+  background:
+    radial-gradient(42% 36% at 18% 12%, {a_glow2}, transparent 70%),
+    radial-gradient(38% 30% at 85% 18%, rgba(56,68,88,.10), transparent 70%),
+    radial-gradient(50% 44% at 70% 88%, {a_glow2}, transparent 75%);
+  animation:drift 26s ease-in-out infinite alternate; }}
+@keyframes drift {{ from {{ transform:translate(0,0) scale(1); }} to {{ transform:translate(2.5%, -1.8%) scale(1.06); }} }}
+.inner {{ text-align:center; padding:44px 24px; width:620px; max-width:94vw; position:relative; }}
+.logo {{ filter:drop-shadow(0 14px 30px rgba(0,0,0,.25)); }}
+h1 {{ margin:16px 0 3px; font-size:29px; }}
+.sub {{ color:var(--sub); font-size:.9rem; margin:0 0 28px; }}
+.qwrap {{ position:relative; }}
+#q {{ width:100%; font:inherit; font-size:16.5px; padding:15px 54px 15px 21px;
+  border:2px solid var(--input-line); border-radius:16px; outline:none; background:var(--input-bg);
+  transition:border-color .15s, box-shadow .15s, transform .15s;
+  box-shadow:0 10px 34px -18px rgba(16,24,40,.25); }}
+#q:hover {{ transform:translateY(-1px); }}
+#q:focus {{ border-color:var(--jb); box-shadow:0 0 0 4px {a_foc}; }}
+.qwrap svg {{ position:absolute; right:19px; top:50%; transform:translateY(-50%); color:#9aa3b2; }}
+.engines {{ display:flex; gap:6px; justify-content:center; margin-top:14px; flex-wrap:wrap; }}
+.eng {{ padding:6px 15px; border-radius:999px; background:var(--soft); color:var(--sub);
   font-size:12.4px; font-weight:550; border:1px solid transparent; cursor:pointer;
-  transition:background .13s, color .13s; }
-.eng:hover { background:#e4e9f4; }
-.eng.on { background:var(--jb); color:#fff; font-weight:640; }
-.quick { display:flex; gap:9px; justify-content:center; margin-top:27px; flex-wrap:wrap; }
-.stats { display:flex; gap:20px; justify-content:center; margin-top:30px; color:var(--sub); font-size:.82rem; }
-.stats b { color:var(--ink); }
-.foot { margin-top:28px; color:#97a1b2; font-size:.78rem; }
-"#;
+  transition:background .13s, color .13s, transform .1s; }}
+.eng:hover {{ background:var(--soft-h); color:var(--ink); }}
+.eng.on {{ background:var(--jb); color:#fff; font-weight:640; box-shadow:0 6px 16px -8px {a_foc}; }}
+.quick {{ display:flex; gap:9px; justify-content:center; margin-top:27px; flex-wrap:wrap; }}
+.quick .btn {{ background:var(--card); border:1px solid var(--line);
+  box-shadow:0 8px 26px -16px rgba(16,24,40,.22); transition:transform .14s, box-shadow .14s, border-color .14s; }}
+.quick .btn:hover {{ transform:translateY(-2px); border-color:var(--jb); }}
+.stats {{ display:flex; gap:20px; justify-content:center; margin-top:30px; color:var(--sub); font-size:.82rem; }}
+.stats b {{ color:var(--ink); }}
+.foot {{ margin-top:28px; color:var(--sub); font-size:.78rem; }}
+.foot code {{ background:var(--code-bg); }}
+.theme-fab {{ position:fixed; top:18px; right:18px; width:42px; height:42px; border-radius:13px;
+  border:1px solid var(--line); background:var(--card); color:var(--sub); cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 10px 28px -14px rgba(16,24,40,.28);
+  transition:color .15s, border-color .15s, transform .15s; }}
+.theme-fab:hover {{ color:var(--jb); border-color:var(--jb); transform:translateY(-1px) rotate(8deg); }}
+.theme-fab:active {{ transform:scale(.92); }}
+"#,
+        a_glow = a_glow,
+        a_glow2 = a_glow2,
+        a_foc = rgba_of(accent, if dark { 0.22 } else { 0.15 }),
+    );
 
     format!(
-        r#"{shell}<div class="start"><div class="inner">
+        r#"{shell}<div class="aurora"></div><button class="theme-fab" data-cmd="theme" title="Switch light/dark theme">{itheme}</button><div class="start"><div class="inner">
   <div class="logo">{jar}</div>
   <h1>{name}</h1>
   <p class="sub">One jar, one identity — cookies, logins and history never mix with the others.</p>
@@ -1028,6 +1195,7 @@ h1 { margin:16px 0 3px; font-size:29px; }
   <div class="engines">{chips}</div>
   <div class="quick">
     <button class="btn" data-cmd="vpnopen">{ibolt} VPN</button>
+    <button class="btn" data-cmd="history">{ihist} History</button>
     <button class="btn" data-cmd="vault">{ikey3} Passwords ({vn})</button>
     <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
     <button class="btn" data-cmd="settings">{igear} Settings</button>
@@ -1046,7 +1214,7 @@ document.getElementById('q').addEventListener('keydown', function (e) {{
 }});
 document.getElementById('q').focus();
 </script></body></html>"#,
-        shell = shell(&format!("{} — JarBrowser", esc(&app.name)), accent, extra),
+        shell = shell_themed(app, &format!("{} — JarBrowser", esc(&app.name)), accent, &extra),
         jar = jar_svg(accent, 96),
         name = esc(&app.name),
         chips = chips,
@@ -1056,8 +1224,10 @@ document.getElementById('q').focus();
         ident = identity_js(app),
         ikey3 = icon("key", 14),
         icookie = icon("browser", 14),
-        igear = icon("shield", 14),
+        igear = icon("gear", 14),
         ibolt = icon("bolt", 14),
+        ihist = icon("history", 14),
+        itheme = icon(if dark { "sun" } else { "moon" }, 17),
     )
 }
 
@@ -1124,29 +1294,32 @@ pub fn vault_page(app: &jbl::App) -> String {
 .head { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
 .head h1 { font-size:21px; display:flex; align-items:center; gap:11px; }
 #filter { width:100%; font:inherit; font-size:13.5px; padding:11px 17px; margin-bottom:14px;
-  border:1.5px solid #d8ddec; border-radius:11px; outline:none; transition:border-color .13s; }
-#filter:focus { border-color:var(--jb); }
+  border:1.5px solid var(--input-line); border-radius:11px; outline:none; background:var(--input-bg);
+  color:var(--ink); transition:border-color .13s, box-shadow .13s; }
+#filter:focus { border-color:var(--jb); box-shadow:0 0 0 4px var(--jb-ring, rgba(127,127,127,.14)); }
 #addform { margin:12px 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:12px;
-  background:#f3f6fb; display:none; }
+  background:var(--soft); display:none; }
 #addform.open { display:block; box-shadow:0 6px 18px rgba(23,32,56,.08); }
+#af-err { color:#c0392b; }
 .af-row { display:flex; align-items:center; gap:10px; margin:7px 0; }
 .af-row label { width:88px; color:var(--sub); font-size:.82rem; font-weight:600; }
 .af-row input { flex:1; font:inherit; padding:8px 11px; border:1px solid var(--line); border-radius:9px; }
 .af-row input:focus { outline:none; border-color:var(--jb); }
 .af-btns { margin-top:12px; }
-#af-err { color:#b3261e; margin:8px 0 0; display:none; }
+#af-err { color:#c0392b; margin:8px 0 0; display:none; }
 #af-err.show { display:block; }
+
 .vrow { display:flex; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--line);
-  border-radius:13px; margin-bottom:9px; background:#fbfcfe; transition:border-color .12s; }
-.vrow:hover { border-color:#d5dcea; transform:translateY(-1px); box-shadow:0 3px 10px rgba(20,30,55,.06); }
+  border-radius:13px; margin-bottom:9px; background:var(--row-bg); transition:border-color .12s, transform .12s, box-shadow .12s; }
+.vrow:hover { border-color:var(--jb); transform:translateY(-1px); box-shadow:0 8px 22px -14px rgba(16,24,40,.35); }
 .vrow { transition:border-color .12s, box-shadow .12s, transform .12s; }
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
-  background:#EEF1F7; color:var(--jb-tint);
+  background:var(--glyph-bg); color:var(--glyph-ink);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
 .info { flex:1; min-width:0; }
 .host { font-weight:640; font-size:.95rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .meta { color:var(--sub); font-size:.79rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pw { width:160px; font-family:'Cascadia Code',Consolas,monospace; font-size:.86rem; color:#3d475a; }
+.pw { width:160px; font-family:'Cascadia Code',Consolas,monospace; font-size:.86rem; color:var(--sub); }
 .acts { display:flex; gap:6px; flex-shrink:0; }
 .acts .btn { transition:background .12s, border-color .12s, transform .1s; }
 .btn:active { transform:scale(.97); }
@@ -1231,7 +1404,7 @@ document.getElementById('filter').addEventListener('input', function () {{
   }}
 }});
 </script></body></html>"#,
-        shell = shell("Passwords", accent, extra),
+        shell = shell_themed(app, "Passwords", accent, extra),
         rows = rows,
         n = vault.len(),
         ikey2 = icon("key", 17),
@@ -1275,13 +1448,16 @@ pub fn settings_page(app: &jbl::App) -> String {
 .card+.card { margin-top:14px; }
 .card h3 { font-size:15.5px; margin-bottom:2px; }
 .engines { display:flex; gap:7px; flex-wrap:wrap; margin-top:11px; }
-.eng { padding:7px 16px; border-radius:999px; background:#eef1f7; border:1px solid transparent; cursor:pointer; }
+.eng { padding:7px 16px; border-radius:999px; background:var(--soft); color:var(--sub);
+  border:1px solid transparent; cursor:pointer; font:inherit; font-size:.88rem;
+  transition:background .13s, color .13s; }
+.eng:hover { background:var(--soft-h); color:var(--ink); }
 .eng.on { background:var(--jb); color:#fff; font-weight:640; }
 .row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:13px 0;
   border-top:1px solid var(--line); }
 .row:first-of-type { border-top:none; }
-.pill { display:inline-block; padding:3px 11px; border-radius:999px; background:#eef1f7;
-  color:#47536b; font-size:.8rem; margin:2px; }
+.pill { display:inline-block; padding:3px 11px; border-radius:999px; background:var(--soft);
+  color:var(--sub); font-size:.8rem; margin:2px; }
 .danger-zone .btn { transition:background .12s, border-color .12s, transform .1s; }
 .btn:active { transform:scale(.97); }
 .btn { margin-right:8px; }
@@ -1328,7 +1504,7 @@ pub fn settings_page(app: &jbl::App) -> String {
 {ident}
 JarBrowser.bind(document);
 </script></body></html>"#,
-        shell = shell("Settings", accent, extra),
+        shell = shell_themed(app, "Settings", accent, extra),
         chips = chips,
         never = never_html,
         name = esc(&app.name),
@@ -1397,9 +1573,10 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 .summary { display:flex; gap:18px; margin:0 0 15px; color:var(--sub); font-size:.85rem; }
 .summary b { color:var(--ink); }
 .srow { display:flex; align-items:center; gap:14px; padding:12px 15px; border:1px solid var(--line);
-  border-radius:13px; margin-bottom:9px; background:#fbfcfe; }
+  border-radius:13px; margin-bottom:9px; background:var(--row-bg); transition:border-color .12s, transform .12s; }
+.srow:hover { border-color:var(--jb); transform:translateY(-1px); }
 .glyph { width:42px; height:42px; border-radius:12px; flex-shrink:0;
-  background:#EEF1F7; color:var(--jb-tint);
+  background:var(--glyph-bg); color:var(--glyph-ink);
   font-weight:700; font-size:17px; display:flex; align-items:center; justify-content:center; }
 .info { flex:1; min-width:0; }
 .host { font-weight:640; font-size:.95rem; }
@@ -1428,10 +1605,203 @@ pub fn sitedata_page(app: &jbl::App, cookies: &[(String, String, bool)]) -> Stri
 {ident}
 JarBrowser.bind(document);
 </script></body></html>"#,
-        shell = shell("Site Data", accent, extra),
+        shell = shell_themed(app, "Site Data", accent, extra),
         sn = sites.len(),
         cn = cookies.len(),
         sc = sessions,
+        rows = rows,
+        ident = identity_js(app),
+    )
+}
+
+// ================================================================ HISTORY
+
+/// days since unix epoch -> civil date (Howard Hinnant's algorithm; no
+/// chrono dependency, no timezone surprises — grouping is by calendar day
+/// of the recorded unix timestamps).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+];
+const WEEKDAYS: [&str; 7] = [
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+];
+
+/// Day bucket label for a timestamp: Today / Yesterday / weekday / date.
+fn day_label(ts: u64) -> String {
+    let day = (ts / 86400) as i64;
+    let today = (jbl::now() / 86400) as i64;
+    match today - day {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => {
+            // 1970-01-01 was a Thursday: weekday index (Mon=0)
+            let wd = ((day % 7) + 7 + 3) % 7;
+            WEEKDAYS[wd as usize].into()
+        }
+        _ => {
+            let (y, m, d) = civil_from_days(day);
+            format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+        }
+    }
+}
+
+/// Time-of-entry label: relative (timezone-proof, no clock times).
+fn when_h(ts: u64) -> String {
+    let s = jbl::now().saturating_sub(ts);
+    match s / 3600 {
+        0 => match s / 60 {
+            0 => "just now".into(),
+            m => format!("{}m ago", m),
+        },
+        h if h < 24 => format!("{}h ago", h),
+        _ => day_label(ts),
+    }
+}
+
+/// The per-jar browsing history: grouped by day, searchable, clearable.
+pub fn history_page(app: &jbl::App) -> String {
+    let accent = jbl::color_hex(app.color);
+    let entries = app.history();
+    let dark = app.theme() == "dark";
+
+    // group entries into day buckets (they arrive newest-first)
+    let mut groups: Vec<(String, Vec<&jbl::HistoryEntry>)> = Vec::new();
+    for e in &entries {
+        let label = day_label(e.ts);
+        match groups.last_mut() {
+            Some((l, v)) if *l == label => v.push(e),
+            _ => groups.push((label, vec![e])),
+        }
+    }
+    let total = entries.len();
+
+    let mut rows = String::new();
+    if entries.is_empty() {
+        rows.push_str(
+            r#"<div class="empty">No history yet in this jar.<br>Every page you visit lands here — private to this browser.</div>"#,
+        );
+    }
+    for (label, list) in &groups {
+        rows.push_str(&format!(
+            r#"<div class="day" data-day="{n}">{l} <span class="cnt">{n}</span></div>"#,
+            l = esc(label),
+            n = list.len(),
+        ));
+        for e in list.iter() {
+            let letter = e
+                .host
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".into());
+            rows.push_str(&format!(
+                r#"<button class="hrow" data-cmd="navigate" data-v="{u}" data-search="{t} {h}">
+  <span class="glyph">{letter}</span>
+  <span class="info">
+    <span class="title">{t}</span>
+    <span class="meta">{h} · {when}</span>
+  </span>
+  <span class="gotime">{when}</span>
+</button>"#,
+                u = esc(&e.url),
+                t = esc(&e.title),
+                h = esc(&e.host),
+                letter = esc(&letter),
+                when = when_h(e.ts),
+            ));
+        }
+    }
+
+    let extra = format!(
+        r#"
+.wrap {{ max-width:880px; margin:0 auto; padding:28px 20px 40px; }}
+.head {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }}
+.head h1 {{ font-size:21px; display:flex; align-items:center; gap:11px; }}
+.head h1 svg {{ color:var(--jb); }}
+#filter {{ width:100%; font:inherit; font-size:13.5px; padding:11px 17px; margin-bottom:6px;
+  border:1.5px solid var(--input-line); border-radius:12px; outline:none; background:var(--input-bg);
+  color:var(--ink); transition:border-color .13s, box-shadow .13s; }}
+#filter:focus {{ border-color:var(--jb); box-shadow:0 0 0 4px {a_foc}; }}
+.day {{ display:flex; align-items:baseline; gap:9px; margin:22px 2px 8px; color:var(--sub);
+  font-size:.72rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
+  position:sticky; top:0; background:var(--bg); padding:6px 0; z-index:2; }}
+.day .cnt {{ font-weight:500; letter-spacing:0; text-transform:none; opacity:.7; }}
+.hrow {{ display:flex; align-items:center; gap:14px; width:100%; text-align:left; padding:11px 14px;
+  border:1px solid var(--line); border-radius:13px; margin-bottom:8px; background:var(--row-bg);
+  cursor:pointer; font:inherit; color:var(--ink);
+  transition:border-color .12s, transform .12s, box-shadow .12s; }}
+.hrow:hover {{ border-color:var(--jb); transform:translateY(-1px); box-shadow:0 6px 18px -12px rgba(16,24,40,.3); }}
+.hrow .glyph {{ width:38px; height:38px; border-radius:11px; flex-shrink:0; background:var(--glyph-bg);
+  color:var(--glyph-ink); font-weight:700; font-size:16px; display:flex; align-items:center; justify-content:center; }}
+.hrow .info {{ flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }}
+.hrow .title {{ font-weight:600; font-size:.92rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.hrow .meta {{ color:var(--sub); font-size:.76rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.hrow .gotime {{ color:var(--sub); font-size:.74rem; flex-shrink:0; }}
+.hrow {{ animation:hrowin .22s ease-out both; }}
+@keyframes hrowin {{ from {{ opacity:0; transform:translateY(4px); }} to {{ opacity:1; transform:none; }} }}
+.actions {{ display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; gap:10px; flex-wrap:wrap; }}
+.summary {{ color:var(--sub); font-size:.85rem; }}
+.summary b {{ color:var(--ink); }}
+.empty {{ color:var(--sub); text-align:center; padding:52px 12px; line-height:2.1; }}
+.card {{ padding:16px 18px; }}
+"#,
+        a_foc = rgba_of(accent, if dark { 0.22 } else { 0.15 }),
+    );
+
+    format!(
+        r#"{shell}<div class="wrap">
+  <div class="head">
+    <h1>{ihist} History</h1>
+    <button class="btn" data-cmd="home">← Back</button>
+  </div>
+  <div class="card">
+    <div class="actions">
+      <span class="summary"><b>{total}</b> pages · private to <b>{name}</b></span>
+      <button class="btn danger" data-cmd="clearhistory">{itrash} Clear history</button>
+    </div>
+    <input id="filter" placeholder="Search history…"/>
+    {rows}
+  </div>
+</div>
+<script>
+{ident}
+JarBrowser.bind(document);
+document.getElementById('filter').addEventListener('input', function () {{
+  var v = this.value.toLowerCase();
+  document.querySelectorAll('.hrow').forEach(function (r) {{
+    var s = (r.getAttribute('data-search') || '').toLowerCase();
+    r.style.display = (s.indexOf(v) !== -1) ? '' : 'none';
+  }});
+  // hide day headers whose rows are all filtered out
+  document.querySelectorAll('.day').forEach(function (d) {{
+    var any = false, el = d.nextElementSibling;
+    while (el && !el.classList.contains('day')) {{
+      if (el.classList.contains('hrow') && el.style.display !== 'none') {{ any = true; break; }}
+      el = el.nextElementSibling;
+    }}
+    d.style.display = any ? '' : 'none';
+  }});
+}});
+</script></body></html>"#,
+        shell = shell_themed(app, "History", accent, &extra),
+        ihist = icon("history", 17),
+        itrash = icon("trash", 14),
+        total = total,
+        name = esc(&app.name),
         rows = rows,
         ident = identity_js(app),
     )
@@ -1449,7 +1819,7 @@ pub const USER_JS: &str = r##"
   try { if (window.top !== window) return; } catch (e) {}
   window.__jarBrowserInstalled = true;
 
-  var ID = { name: 'JarBrowser', colorHex: '#FFB020', colorIdx: 0, profile: '', isLauncher: false };
+  var ID = { name: 'JarBrowser', colorHex: '#FFB020', colorIdx: 0, profile: '', isLauncher: false, dark: false };
   var pastedFields = new WeakSet();
 
   function send(o) { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} }
@@ -1483,7 +1853,23 @@ pub const USER_JS: &str = r##"
     'to{opacity:1;transform:translateX(-50%) translateY(0)}}',
     '#jbdots{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483400;',
     'background:rgba(28,36,48,.92);color:#fff;padding:5px 13px;border-radius:999px;font-size:12px;',
-    'font-family:Segoe UI,system-ui,sans-serif;letter-spacing:.12em;}'
+    'font-family:Segoe UI,system-ui,sans-serif;letter-spacing:.12em;}',
+    // ---- omnibox suggestion dropdown (rendered here in the page area so
+    // it can hang below the 96px chrome strip; the chrome owns the keys) ----
+    '#jbsug{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:2147483500;',
+    'width:min(620px,92vw);background:#fff;border:1px solid #d9e0ec;border-top:none;',
+    'border-radius:0 0 16px 16px;box-shadow:0 22px 60px -12px rgba(16,24,40,.35);overflow:hidden;',
+    'font-family:Segoe UI,system-ui,sans-serif;font-size:13.5px;color:#1a2333;',
+    'animation:jbsugin .14s cubic-bezier(.2,.8,.3,1);}',
+    '@keyframes jbsugin{from{opacity:0;transform:translateX(-50%) translateY(-8px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}',
+    '#jbsug.dark{background:#141a24;border-color:#232d3f;color:#e6edf3;box-shadow:0 22px 60px -10px rgba(0,0,0,.6);}',
+    '#jbsug .srow{display:flex;align-items:center;gap:11px;padding:10px 16px;cursor:pointer;',
+    'transition:background .09s;}',
+    '#jbsug .srow:hover,#jbsug .srow.sel{background:#eef2f9;}',
+    '#jbsug.dark .srow:hover,#jbsug.dark .srow.sel{background:#1c2736;}',
+    '#jbsug .srow svg{flex-shrink:0;color:#8b98ab;}',
+    '#jbsug .st{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    '#jbsug .sk{flex-shrink:0;font-size:.68rem;color:#9aa3b2;letter-spacing:.06em;text-transform:uppercase;}'
   ].join('');
 
   function ensureCss() {
@@ -1700,6 +2086,63 @@ pub const USER_JS: &str = r##"
     }
   }
 
+  // ---- omnibox suggestion dropdown ----
+  // Rendered into the ACTIVE TAB's page (the chrome webview is 96px tall
+  // and clips — this overlay hangs at the top of the content area, visually
+  // right under the omnibox). The chrome webview owns the keyboard: arrow
+  // keys move the selection via suggestSel, Escape/blur removes via
+  // suggest(null), clicks navigate from HERE (this webview's ipc).
+  var sugEl = null, sugItems = [];
+  function sugRemove() {
+    if (sugEl) { sugEl.remove(); sugEl = null; }
+    sugItems = [];
+  }
+  function sugIcon(k) {
+    if (k === 'hist') {
+      return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>';
+    }
+    return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+  }
+  function suggestRender(o) {
+    try {
+      sugRemove();
+      if (!o || !o.items || !o.items.length) return;
+      ensureCss();
+      sugItems = o.items;
+      sugEl = document.createElement('div');
+      sugEl.id = 'jbsug';
+      if (ID.dark) sugEl.className = 'dark';
+      var sel = typeof o.sel === 'number' ? o.sel : -1;
+      for (var i = 0; i < o.items.length; i++) {
+        (function (item, idx) {
+          var r = document.createElement('div');
+          r.className = 'srow' + (idx === sel ? ' sel' : '');
+          r.innerHTML = sugIcon(item.k) + '<span class="st">' + esc(item.t) + '</span>' +
+            '<span class="sk">' + (item.k === 'hist' ? 'history' : ID.engineLabel || 'web') + '</span>';
+          // mousedown preventDefault keeps focus in the chrome omnibox so
+          // the click itself lands here (the blur-close race)
+          r.addEventListener('mousedown', function (e) { e.preventDefault(); });
+          r.addEventListener('click', function () {
+            send({ cmd: 'navigate', v: item.u || item.t });
+            sugRemove();
+          });
+          sugEl.appendChild(r);
+        })(o.items[i], i);
+      }
+      (document.body || document.documentElement).appendChild(sugEl);
+      // auto-dismiss when the page scrolls or resizes under it
+      var dismiss = function () { sugRemove(); };
+      window.addEventListener('scroll', dismiss, { once: true, capture: true });
+    } catch (err) {}
+  }
+  function suggestSel(sel) {
+    try {
+      if (!sugEl) return;
+      var rows = sugEl.querySelectorAll('.srow');
+      for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('sel', i === sel);
+    } catch (err) {}
+  }
+
   // ---- data-cmd wiring for internal pages ----
   // Idempotent per document: the launcher calls bind() again after every
   // lazy section load (secload / refresh_launcher_vpn), and each extra call
@@ -1718,7 +2161,7 @@ pub const USER_JS: &str = r##"
       // two-step delete confirmation — vpndelete included: one stray click
       // used to permanently delete a saved config with zero warning (every
       // other destructive control in the app arms first)
-      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete') && !el.getAttribute('data-armed')) {
+      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete' || cmd === 'clearhistory') && !el.getAttribute('data-armed')) {
         e.preventDefault();
         el.setAttribute('data-armed', '1');
         // innerHTML, not textContent: buttons carry inline SVG icons that
@@ -1748,6 +2191,8 @@ pub const USER_JS: &str = r##"
     autofill: autofill,
     savePrompt: savePrompt,
     revealPass: revealPass,
+    suggest: function (o) { if (o === null || o === undefined) sugRemove(); else suggestRender(o); },
+    suggestSel: suggestSel,
     setIdentity: function (o) { for (var k in o) ID[k] = o[k]; ensureCss(); },
     ID: ID
   };
@@ -1819,6 +2264,15 @@ mod dump_tests {
         ] {
             browser_app.site_touch(u);
         }
+        // seed history the way main.rs records it (finished page loads)
+        for (u, t) in [
+            ("https://github.com/Daronely/JarBrowser", "Daronely/JarBrowser: the cellar browser"),
+            ("https://news.ycombinator.com/", "Hacker News"),
+            ("https://www.youtube.com/watch?v=x", "Building a browser in Rust — YouTube"),
+            ("https://twitter.com/home", "Home / X"),
+        ] {
+            browser_app.history_push(u, t);
+        }
 
         // seed a couple of VPN configs (installation-wide) so the pages
         // look realistic for screenshots
@@ -1855,6 +2309,18 @@ mod dump_tests {
                     ],
                 ),
             ),
+            ("history", super::history_page(&browser_app)),
+            // dark-theme variants (the theme toggle's target state)
+            ("newtab_dark", {
+                let a = browser_app.clone();
+                a.set_theme("dark");
+                super::newtab_page(&a)
+            }),
+            ("history_dark", {
+                let a = browser_app.clone();
+                a.set_theme("dark");
+                super::history_page(&a)
+            }),
         ];
         for (name, html) in pages {
             // embed USER_JS into the dumped page: in the real app it arrives

@@ -15,9 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod config;
 pub mod engine;
+pub mod httpget;
 pub mod inbound;
 pub mod outbound;
 pub mod stats;
+pub mod subscription;
+pub mod ws;
 
 pub use config::{parse_config, Config, ConfigKind};
 pub use engine::{TunnelHandle, VpnService};

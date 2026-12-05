@@ -20,12 +20,32 @@ pub enum ConfigKind {
     Socks5,
 }
 
+/// How the proxy protocol rides on top of the (optional) TLS connection.
+/// Subscriptions overwhelmingly use `type=ws` / `net=ws` (CDN-friendly);
+/// plain TCP stays the default. grpc exists in the wild but is unsupported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub enum Transport {
+    #[default]
+    Tcp,
+    /// websocket: upgrade path + Host header (falls back to the SNI/host)
+    Ws { path: String, host: String },
+}
+
+impl Transport {
+    pub fn is_ws(&self) -> bool {
+        matches!(self, Transport::Ws { .. })
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Config {
     pub kind: ConfigKind,
     pub name: String,
     pub server: String,
     pub port: u16,
+    /// ws/tcp carrier (vless/trojan/vmess links)
+    #[serde(skip)]
+    pub transport: Transport,
     #[serde(skip)]
     pub wg: Option<WgConf>,
     #[serde(skip)]
@@ -183,6 +203,26 @@ fn qp(query: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Transport from URI params — `type=` (vless/trojan) or `net=` (vmess).
+/// `ws` carries an optional upgrade path + Host header; grpc and the exotic
+/// carriers are rejected up front so subscriptions skip them with a reason.
+fn parse_transport(query: &str, kind: &str, host_fallback: &str) -> Result<Transport, String> {
+    let t = qp(query, "type")
+        .or_else(|| qp(query, "net"))
+        .unwrap_or_else(|| "tcp".into());
+    match t.as_str() {
+        "" | "tcp" | "raw" | "none" => Ok(Transport::Tcp),
+        "ws" | "websocket" => Ok(Transport::Ws {
+            path: qp(query, "path").filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into()),
+            host: qp(query, "host")
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| host_fallback.to_string()),
+        }),
+        "grpc" => Err(format!("{}: grpc transport is not supported yet (tcp or ws only)", kind)),
+        other => Err(format!("{}: transport \"{}\" is not supported yet (tcp or ws only)", kind, other)),
+    }
+}
+
 // ------------------------------------------------------------ parsers
 
 fn parse_wireguard(raw: &str) -> Result<Config, String> {
@@ -258,6 +298,7 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
         name,
         server,
         port,
+        transport: Transport::Tcp,
         wg: Some(wg),
         tls: None,
         uuid: String::new(),
@@ -274,6 +315,7 @@ fn parse_vless(t: &str) -> Result<Config, String> {
         return Err("vless: uuid missing".into());
     }
     let sni = qp(&query, "sni").or_else(|| qp(&query, "host")).unwrap_or_else(|| host.clone());
+    let transport = parse_transport(&query, "vless", &sni)?;
     let security = qp(&query, "security").unwrap_or_default();
     if !security.is_empty() && security != "tls" && security != "reality" && security != "none" {
         // we still accept it but treat as plain TCP when not tls
@@ -284,6 +326,7 @@ fn parse_vless(t: &str) -> Result<Config, String> {
         name,
         server: host,
         port,
+        transport,
         wg: None,
         tls: Some(TlsConf { sni, insecure: qp(&query, "allowInsecure").map(|v| v != "0").unwrap_or(false) }),
         uuid,
@@ -299,12 +342,14 @@ fn parse_trojan(t: &str) -> Result<Config, String> {
         return Err("trojan: password missing".into());
     }
     let sni = qp(&query, "sni").or_else(|| qp(&query, "peer")).unwrap_or_else(|| host.clone());
+    let transport = parse_transport(&query, "trojan", &sni)?;
     let name = if frag.is_empty() { format!("{}:{}", host, port) } else { frag };
     Ok(Config {
         kind: ConfigKind::Trojan,
         name,
         server: host,
         port,
+        transport,
         wg: None,
         tls: Some(TlsConf { sni, insecure: qp(&query, "allowInsecure").map(|v| v != "0").unwrap_or(false) }),
         uuid: String::new(),
@@ -333,11 +378,7 @@ fn parse_vmess(t: &str) -> Result<Config, String> {
     let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let net = v.get("net").and_then(|x| x.as_str()).unwrap_or("tcp").to_string();
     if id.is_empty() {
-        return Err("vmess: id (uuid) missing".into());
-    }
-    if net != "tcp" {
-        // transport ws/grpc needs a websocket layer we don't carry in v1
-        return Err(format!("vmess: net={} not supported yet (need tcp)", net));
+        return Err("vmess: id (uuid) missing".to_string());
     }
     let tls_on = v
         .get("tls")
@@ -349,6 +390,20 @@ fn parse_vmess(t: &str) -> Result<Config, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or(&host)
         .to_string();
+    // transport from the JSON body: net/path/host mirror the URI params
+    let transport = {
+        let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("/");
+        let whost = v.get("host").and_then(|x| x.as_str()).unwrap_or("");
+        match net.as_str() {
+            "" | "tcp" | "raw" => Transport::Tcp,
+            "ws" | "websocket" => Transport::Ws {
+                path: if path.is_empty() { "/".into() } else { path.to_string() },
+                host: if whost.is_empty() { sni.clone() } else { whost.to_string() },
+            },
+            "grpc" => return Err("vmess: grpc transport is not supported yet (tcp or ws only)".into()),
+            other => return Err(format!("vmess: net={} not supported yet (tcp or ws)", other)),
+        }
+    };
     let name = v
         .get("ps")
         .and_then(|x| x.as_str())
@@ -360,6 +415,7 @@ fn parse_vmess(t: &str) -> Result<Config, String> {
         name,
         server: host,
         port,
+        transport,
         wg: None,
         tls: if tls_on { Some(TlsConf { sni, insecure: false }) } else { None },
         uuid: id,
@@ -381,6 +437,7 @@ fn parse_socks(t: &str) -> Result<Config, String> {
         name,
         server: host,
         port,
+        transport: Transport::Tcp,
         wg: None,
         tls: None,
         uuid: String::new(),
@@ -455,6 +512,41 @@ PersistentKeepalive = 25";
         assert_eq!(c.server, "jp.example.io");
         assert_eq!(c.port, 443);
         assert_eq!(c.name, "tokyo");
+    }
+
+    #[test]
+    fn parses_vless_ws_transport() {
+        let c = parse_config(
+            "vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?encryption=none&security=tls&type=ws&host=cdn.example.com&path=%2Fray#WS1",
+        )
+        .unwrap();
+        assert_eq!(c.transport, Transport::Ws { path: "/ray".into(), host: "cdn.example.com".into() });
+        // no type param = plain TCP
+        let c2 = parse_config("vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?security=tls#T1").unwrap();
+        assert_eq!(c2.transport, Transport::Tcp);
+        // ws without host/path falls back to sni + "/"
+        let c3 = parse_config("vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?security=tls&sni=s.example&type=ws#W2").unwrap();
+        assert_eq!(c3.transport, Transport::Ws { path: "/".into(), host: "s.example".into() });
+        // grpc is rejected at parse time (clear message, sub import skips it)
+        assert!(parse_config("vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?security=tls&type=grpc#G").is_err());
+    }
+
+    #[test]
+    fn parses_trojan_ws_transport() {
+        let c = parse_config("trojan://s3cr3t@1.2.3.4:443?sni=example.org&type=ws&path=/tg#TW").unwrap();
+        assert!(c.transport.is_ws());
+        assert!(parse_config("trojan://s3cr3t@1.2.3.4:443?type=grpc#G").is_err());
+    }
+
+    #[test]
+    fn parses_vmess_ws_transport() {
+        let json = r#"{"v":"2","ps":"tokyo-ws","add":"jp.example.io","port":"443","id":"b831381d-6324-4d53-ad4f-8cda48b30811","aid":"0","net":"ws","path":"/ws","host":"cdn.example.io","tls":"tls","sni":"jp.example.io"}"#;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(json.as_bytes());
+        let c = parse_config(&format!("vmess://{}", b64)).unwrap();
+        assert_eq!(
+            c.transport,
+            Transport::Ws { path: "/ws".into(), host: "cdn.example.io".into() }
+        );
     }
 
     #[test]

@@ -88,6 +88,12 @@ textarea:focus { border-color:VARACC; }
 textarea::placeholder { color:#566070; }
 .row { display:flex; gap:10px; margin-top:12px; align-items:center; flex-wrap:wrap; }
 .hint { color:#5d6980; font-size:.78rem; }
+#suburl { width:100%; font:inherit; font-size:13px; padding:12px 15px; color:#e6edf3;
+  background:#12161f; border:1.5px solid #202836; border-radius:13px; outline:none;
+  transition:border-color .15s, box-shadow .15s; }
+#suburl:focus { border-color:VARACC; box-shadow:0 0 0 4px rgba(127,127,127,.06); }
+#suburl::placeholder { color:#566070; }
+#subgo.busy { opacity:.65; pointer-events:none; }
 .cfg { border:1px solid #1d2431; border-radius:14px; padding:12px 15px; margin-bottom:9px; background:#11161f;
   transition:border-color .15s; }
 .cfg:hover { border-color:#2c3546; }
@@ -144,10 +150,21 @@ textarea::placeholder { color:#566070; }
     <textarea id="raw" placeholder="Paste a WireGuard .conf, or a vless:// trojan:// vmess:// socks5:// link…"></textarea>
     <div class="row">
       <button class="btn small primary" data-cmd="vpnconnect" id="go">Connect &amp; save</button>
-      <span class="hint">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp) · socks5:// · Ctrl+Enter to connect</span>
+      <span class="hint">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp+ws) · socks5:// · Ctrl+Enter to connect</span>
     </div>
     <label class="auto"><input type="checkbox" id="autoconn" {chk}/>
       Auto-connect this config whenever JarBrowser starts</label>
+  </div>
+
+  <div class="sect">
+    <h3>Subscription</h3>
+    <input id="suburl" type="text" spellcheck="false" autocomplete="off"
+      placeholder="https://provider.example/sub/…" value="{suburl}"/>
+    <div class="row">
+      <button class="btn small primary" id="subgo" data-cmd="vpnsub">{idownload} Import &amp; save</button>
+      <span class="hint">fetches the sub and adds every parsable config — re-import refreshes in place (dedupe by name·server·port). When the VPN is up, the sub is fetched through the tunnel.</span>
+    </div>
+    <div id="substat" class="hint" style="margin-top:8px"></div>
   </div>
 
   <div class="sect">
@@ -172,6 +189,30 @@ JarBrowser.bind(document);
     if (!raw.trim()) {{ JarBrowser.toast('Paste a config first', false); return; }}
     JarBrowser.send({{ cmd: 'vpnconnect', raw: raw }});
   }});
+  if (el('subgo')) el('subgo').addEventListener('click', function (e) {{
+    e.stopImmediatePropagation();
+    var u = (el('suburl') && el('suburl').value || '').trim();
+    if (!/^https?:\/\//i.test(u)) {{
+      JarBrowser.toast('Paste a subscription URL (http/https)', false);
+      return;
+    }}
+    var b = el('subgo');
+    b.classList.add('busy');
+    b.dataset.old = b.innerHTML;
+    b.innerHTML = 'Fetching…';
+    JarBrowser.send({{ cmd: 'vpnsub', url: u }});
+  }});
+  if (el('suburl')) el('suburl').addEventListener('keydown', function (e) {{
+    if (e.key === 'Enter') {{ e.preventDefault(); if (el('subgo')) el('subgo').click(); }}
+  }});
+  // Rust reports the import result here (refresh_launcher_vpn re-renders
+  // the whole section, so this only matters for the in-place flash)
+  window.SubDone = function (msg, ok) {{
+    var st = el('substat');
+    if (st) {{ st.textContent = msg; st.style.color = ok ? '#7ddc9a' : '#ef6b62'; }}
+    var b = el('subgo');
+    if (b && b.classList.contains('busy')) {{ b.classList.remove('busy'); b.innerHTML = b.dataset.old || 'Import & save'; }}
+  }};
   if (el('raw')) el('raw').addEventListener('keydown', function (e) {{
     // Ctrl/Cmd+Enter in the textarea = Connect & save
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {{
@@ -216,6 +257,8 @@ JarBrowser.bind(document);
         tx = tx,
         rx = rx,
         chk = if auto { "checked" } else { "" },
+        suburl = ui::esc(&app.settings().vpn_sub_url),
+        idownload = ui::icon("download", 13),
         disc_dis = if st.as_ref().map(|s| s.state == "connected" || s.state == "connecting").unwrap_or(false) { "" } else { " disabled" },
         rows = rows,
         ident = ui::identity_js(app),

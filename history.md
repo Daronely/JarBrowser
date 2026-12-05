@@ -6,6 +6,81 @@
 
 ---
 
+## v3.10.0 — The browsing release: subscriptions, history, dark mode, suggestions
+
+**The user asked for five things and a polish pass: VPN subscriptions
+(the links people actually have), a jar that appears in the launcher the
+moment it's sealed, a centered close-button hover, a dark theme, history
+with Ctrl+H, omnibox suggestions, and a more liquid UI. All shipped, plus
+the transport layer real-world subs need.**
+
+### VPN subscriptions (the big one)
+- **Paste a sub URL, get every config.** The launcher's VPN section has a
+  Subscription card: `vpnsub` fetches the URL (through the live tunnel when
+  one is up — region-blocked panels are the norm), decodes the base64 wall
+  (or plain link list), and imports every parsable config with dedupe by
+  name·server·port. Re-import refreshes in place; the URL is remembered in
+  settings.json for one-click refresh. Skipped lines (ss://, grpc,
+  hysteria) are counted and reported honestly.
+- **`type=ws` transport for VLESS/Trojan** — the CDN-friendly carrier most
+  subscription links actually carry. `vpn/ws.rs` is a full RFC6455 client
+  codec: masked client frames, deframed reads, fragmentation-transparent,
+  pings swallowed and answered with queued pongs, close frame = EOF. E2E
+  test covers upgrade → framed VLESS → echo roundtrip. grpc is rejected at
+  parse time with a clear message.
+- A hand-rolled async HTTP(S) client (`vpn/httpget.rs`) underpins both the
+  sub fetch and the suggestions: Content-Length, chunked and EOF bodies,
+  up-to-4 redirects, and a via-SOCKS5 mode that dials through the tunnel.
+
+### The launcher that keeps itself honest
+- **A sealed jar appears in the list the instant it's sealed.** The
+  user-reported bug had two roots: post-`load_html` evals die with the old
+  document (the toast/busy-clear/pulse vanished), and the list only
+  refreshed on window focus. Now `reload_launcher(fresh)` embeds the
+  celebration INTO the document, and a background shelf fingerprint runs
+  every ~2s — jars created, renamed, recolored or deleted anywhere show up
+  with no focus dance at all.
+
+### History (Ctrl+H)
+- Every finished page load lands in the jar's own `history.json`
+  (revisits move to the top, cap 2000). The History page groups by day
+  (Today / Yesterday / weekday / date), searches across title+URL+host,
+  hides empty day headers, revisits on click, and clears behind a two-step
+  confirm. Opens with Ctrl+H, the toolbar clock, or the start page button.
+- Survives VPN rebuilds (restored by title like the other internal pages).
+
+### Dark mode, per jar
+- The moon/sun in the toolbar flips the jar's internal pages between the
+  light studio look and an aurora dark theme (glassy start page, themed
+  vault/settings/history/sitedata). Both shells share a design-token set,
+  so pages theme for free; each jar remembers its choice in config.json.
+
+### Omnibox suggestions
+- Typing in the address bar (debounced 160ms) brings this jar's history
+  hits plus the engine's autocomplete in a dropdown that hangs below the
+  toolbar — rendered in the active tab's webview (the chrome strip is 96px
+  and clips), arrow-key navigable, Enter to go. While the VPN is up,
+  suggestion requests ride the tunnel. Stale network replies are dropped
+  against the moved-on query.
+
+### UI/UX polish
+- **Tab close-button hover halo is centered** — the square was a
+  `display:block` switch that killed the flex centering; it's flex now.
+- Liquid pass: the toolbar is translucent glass (blur + saturate, solid
+  fallback), the omnibox glow-pulses on focus, tab hovers lift, the start
+  page gets a slowly drifting aurora and glassy quick buttons, the history
+  rows animate in.
+
+### Quality
+- 48 unit + 4 E2E tests green (new: ws codec roundtrips, ws E2E, httpget
+  local-server roundtrip, subscription parse/import, history dedupe/cap,
+  theme persistence, transport parsing) — clippy 0 on both targets.
+- Headless UI matrix: 56 checks, zero console errors (new flows: history
+  search/two-step clear, theme toggle, Ctrl+H, suggestion debounce/stale
+  drop/arrow-keys, overlay render/click/remove, sub import validation).
+
+---
+
 ## v3.9.4 — The stealth-bug hunt: the bugs that hide in the happy path
 
 **Every surface still worked — and every surface was quietly doing each job

@@ -134,6 +134,23 @@ impl VpnService {
         self.persist();
     }
 
+    /// Import every parsable line of a subscription body. Re-importing the
+    /// same sub refreshes configs in place (dedupe is by name:server:port).
+    /// Returns (imported, skipped) — skipped lines are counted, not named.
+    pub fn import_subscription(&self, body: &str) -> (usize, usize) {
+        let lines = crate::vpn::subscription::parse_subscription(body);
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        for raw in lines {
+            if self.save_config(&raw).is_ok() {
+                imported += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        (imported, skipped)
+    }
+
     /// Connect: parse, start inbound, probe, flip state. Runs the heavy work
     /// on a background thread so the UI call returns immediately.
     pub fn connect(&self, raw: &str, rt: tokio::runtime::Handle) -> Result<(), String> {
@@ -319,5 +336,28 @@ mod tests {
         assert_eq!(s.configs().len(), 1);
         s.delete_config("lab");
         assert!(s.configs().is_empty());
+    }
+
+    #[test]
+    fn import_subscription_counts_and_dedupes() {
+        use base64::Engine;
+        let s = VpnService::new();
+        let body = "vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@one.example.com:443?security=tls&type=ws&path=/a#Srv1\n\
+                    trojan://s3cr3t@two.example.com:443?sni=two.example.com#Srv2\n\
+                    ss://notsupported@three.example.com:8388#Shadow\n\
+                    vless://bad-no-host#Broken";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+        let (added, skipped) = s.import_subscription(&b64);
+        assert_eq!(added, 2, "vless-ws + trojan import");
+        assert_eq!(skipped, 1, "ss:// line is filtered before parse, bad vless is counted");
+        assert_eq!(s.configs().len(), 2);
+        // re-import is idempotent by fingerprint
+        let (added2, _) = s.import_subscription(&b64);
+        assert_eq!(added2, 2);
+        assert_eq!(s.configs().len(), 2, "dedupe keeps it at two");
+        // names surface in the config list
+        let names: Vec<String> = s.configs().iter().map(|(k, _)| k.split(':').next().unwrap_or("").to_string()).collect();
+        assert!(names.contains(&"Srv1".to_string()));
+        assert!(names.contains(&"Srv2".to_string()));
     }
 }

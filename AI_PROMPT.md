@@ -26,6 +26,8 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 3.10.0 | **The browsing release**: VPN **subscriptions** (`vpnsub` — fetch (through the tunnel when up) + base64/plain decode + import with dedupe, `vpn_sub_url` in settings), VLESS/Trojan **ws transport** (RFC6455 client codec in `vpn/ws.rs`, masked frames, ping/pong, close=EOF; E2E vless-ws roundtrip), a tiny async **HTTP(S) client** (`vpn/httpget.rs` — Content-Length/chunked/EOF bodies, redirects, via-SOCKS; also powers suggestions), **per-jar history** (`history.json`, Ctrl+H + toolbar clock + newtab button, day-grouped page, clear), **dark mode per jar** (theme in config.json, moon/sun in toolbar, themed tokens in both shells), **omnibox suggestions** (debounced `suggest` IPC; history + engine autocomplete; the DROPDOWN renders in the active tab webview because the chrome strip is 96px and clips), fresh-jar reload embedded in the page (`reload_launcher(fresh)`) + a 2s shelf watcher so the launcher lists new jars without focus, tab close-button hover centering (display:flex not block) |
+
 | 3.9.4 | **The stealth-bug hunt**: USER_JS `bind()` double-registration (every launcher click fired N duplicate IPC messages, compounding after every secload/VPN refresh — and it broke the two-step delete confirm), chrome toolbar dead-clicks on SVG icons (closest-button resolution), `ScaleFactorChanged` handling (mixed-DPI monitors kept the old scale), `BeginUpdateResourceW` merge mode (restamped jars keep their version block + manifest), ip:port omnibox classification, launcher card badges without `App::init` (UI-thread disk churn), `vpndelete` two-step confirm, newtab VPN button opens-not-toggles, Ctrl+Enter connect, tab-strip wheel scroll, dump pipeline now embeds USER_JS (headless UI matrix works again), README link/anchor repairs (FA/ZH/RU history links, language navs) + What's-new teaser |
 | 3.3.1 | Manual password entry, pointer cursors, real button tab controls, AI_PROMPT.md born |
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
@@ -64,8 +66,11 @@ instead of writing `.exe` by hand.
 src/lib.rs    — engine: App state, instances (create/rename/recolor/delete),
                 vault, cookies summary, config, unit tests.
 src/ui.rs     — ALL pages as HTML strings: launcher, chrome, newtab, vault,
-                settings, sitedata, USER_JS (IPC bridge, bind(), toasts,
-                autofill, savePrompt) + vpn_dump_page (test hook).
+                settings, sitedata, history, USER_JS (IPC bridge, bind(),
+                toasts, autofill, savePrompt, suggest overlay) +
+                vpn_dump_page (test hook). shell()/shell_dark() share a
+                token set (--soft/--input-bg/--row-bg/...) so pages theme
+                for free; shell_themed(app,...) picks by app.theme().
 src/vpn_page.rs — the BROWSER's minimal VPN quick panel (pick + connect
                 + stats only; management lives in the launcher).
 src/launcher_vpn.rs — the LAUNCHER's full VPN manager (add/delete configs,
@@ -74,6 +79,10 @@ src/launcher_settings.rs — the launcher's Settings section (browsers folder,
                 downloads folder, search engine, about).
 src/vpn/       — the VPN engine:
      config.rs   parsers: WireGuard ini, vless://, trojan://, vmess://, socks5://
+                 (+ Transport: tcp/ws from type=/net= params)
+     ws.rs       RFC6455 websocket client codec (the type=ws carrier)
+     httpget.rs  minimal async HTTP(S) GET (+via the local SOCKS5 inbound)
+     subscription.rs sub body decode: base64 wall or plain link lines
      inbound.rs local SOCKS5 server + CountingStream wrappers (tx/rx accounting)
      outbound.rs dialers: socks5 chain, Trojan/VLESS over rustls TLS,
                  NoVerify verifier for allowInsecure
@@ -92,11 +101,13 @@ tests/vpn_e2e.rs — end-to-end: SOCKS chain roundtrip, VLESS roundtrip with a
 
 IPC flow: page JS calls `JarBrowser.send({cmd:...})` → wry IPC →
 `UserEvent::ChromeMsg` (launcher/chrome) or `UserEvent::TabMsg` (tabs, keyed
-by hwnd) → `chrome_msg()` / `tab_msg()`. **Internal pages opened inside tabs
-re-dispatch through `chrome_msg()` via the whitelist in `tab_msg()`** — when
-you add an internal-page command it MUST go into that whitelist or its page
-is dead when opened as a tab (this exact bug shipped in 3.5 and was fixed in
-3.6: the whole VPN page was IPC-dead).
+by hwnd) → `chrome_msg(wid, ...)` / `tab_msg()`. **Internal pages opened
+inside tabs re-dispatch through `chrome_msg()` via the whitelist in
+`tab_msg()`** — when you add an internal-page command it MUST go into that
+whitelist or its page is dead when opened as a tab (this exact bug shipped
+in 3.5 and was fixed in 3.6: the whole VPN page was IPC-dead). Async
+replies (suggest, subscription import) come back as UserEvents carrying the
+WindowId — `chrome_msg` takes `wid` for exactly that reason.
 
 VPN flow: launcher/chrome "vpn" → `render_internal(vpn_page)` in a tab →
 commands (`vpnconnect`, `vpndisconnect`, `vpndelete`, `vpnconnectsaved`) →
@@ -151,6 +162,35 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v3.10.0
+
+- **`Pending` from a custom `AsyncRead` may only be returned after the
+  UNDERLYING stream returned Pending** (the waker must be registered with
+  it). `ws.rs::step_head` used to return Pending after partial header
+  progress — nobody ever woke the future and large frames deadlocked
+  mid-header. Loop until the inner stream itself is Pending.
+- **Post-`load_html` evals are lost**: WebView2 replaces the document
+  asynchronously, so scripts evaluated right after `load_html` die with
+  the OLD document (the fresh-jar toast/busy-clear/pulse vanished this
+  way). Anything the reloaded page must know goes INTO the document
+  (`reload_launcher(fresh)` injects `window.__jarbFresh`).
+- **The chrome webview is CHROME_H (96px) tall and clips**: dropdown-style
+  UI that must hang below the toolbar renders in the ACTIVE TAB webview
+  (USER_JS `JarBrowser.suggest(...)` — the omnibox suggestion overlay),
+  driven by IPC (`suggest`/`sugsel`/`sugclose`), clicks navigate from
+  there. Overlay `mousedown` must `preventDefault()` so the omnibox keeps
+  focus and the click lands (the blur-close race).
+- **Suggestion network replies are stale-checked** (`Win.suggest_q`): the
+  query moves on while the engine's autocomplete is in flight; replies for
+  abandoned queries are dropped at the event handler.
+- **Tests must not deadlock on duplex backpressure**: a 200KB write into a
+  small `tokio::io::duplex` while the echo peer writes back blocks both
+  sides — size the duplex ≥ both directions (see the ws roundtrip test).
+- **Sub URLs are often only reachable THROUGH the tunnel** (region-blocked
+  panels): `vpnsub` and `suggest` fetch via `http_get_via_socks` whenever
+  a tunnel is connected — never silently fall back to direct (a routing
+  surprise is worse than an honest error).
 
 ## New invariants since v3.9.4
 
@@ -330,7 +370,7 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 
 ```bash
 source scripts/env.sh                  # IN-REPO env: cargo + webkit sysroot vars
-cargo test                            # 27 green on Linux (24 unit + 3 E2E)
+cargo test                            # 52 green on Linux (48 unit + 4 E2E)
 cargo clippy --release --all-targets  # 0 warnings
 cargo build --release                 # Linux binary (webkit2gtk-4.1-dev; sysroot
                                        # at linux-root/sysroot, PKG_CONFIG_PATH there)
@@ -388,40 +428,54 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 - Toolbar "history" button + a real history page (per-jar history exists as
   sites.json visits — needs UI).
 
-## Hand-off notes from the v3.9.4 session (read this second)
+## Hand-off notes from the v3.10.0 session (read this second)
 
-**What this session did** (context: repo cloned fresh into a new sandbox):
+**What this session did** (context: continuing on the v3.9.4 sandbox):
 
-1. Rebuilt the whole build environment from zero (rustup + webkit sysroot
-   downloaded as .debs, no root): `source scripts/env.sh` now exists IN THE
-   REPO and works — `cargo test` (27 green), `cargo clippy --release` (0),
-   `cargo check`, page dumps, all verified. The sysroot rebuild script
-   pattern: `apt-cache depends --recurse libwebkit2gtk-4.1-dev` → download →
-   `dpkg -x` into `linux-root/sysroot` → env.sh sets `PKG_CONFIG_PATH`,
-   `PKG_CONFIG_SYSROOT_DIR`, `LD_LIBRARY_PATH`, `LIBRARY_PATH` and creates
-   unversioned `.so` symlinks (gtk/gdk/atk runtime lives on the system —
-   link those absolutely; webkit/soup runtime in the sysroot).
-2. Fixed the compounding double-bind IPC bug, toolbar SVG dead-clicks,
-   DPI scale changes, resource-wipe on icon restamp, ip:port omnibox,
-   launcher card perf, vpndelete confirm, newtab VPN semantics; polished
-   tab-strip wheel scroll, Ctrl+Enter VPN connect, accent omnibox ring.
-3. Repaired the README (language anchors were dead since 3.8.0, the
-   FA/ZH/RU history.md links were missing backticks since 3.8.0) and added
-   the What's-new teaser line.
-4. The Windows cross-build was NOT rebuilt locally this session (no mingw
-   toolchain in the sandbox; CI's MSVC job is the Windows artifact source).
+1. VPN subscriptions end-to-end: `vpn/httpget.rs` (hand-rolled async
+   HTTP(S) client with chunked/EOF/redirect handling), `vpn/subscription.rs`
+   (base64/plain sub decode), `VpnService::import_subscription` (dedupe by
+   name:server:port), the launcher VPN section's Subscription card
+   (`vpnsub` IPC, runs on the VPN runtime, replies via
+   `UserEvent::SubImported`), `vpn_sub_url` remembered in settings.json.
+2. VLESS/Trojan `type=ws` support: `vpn/ws.rs` is a full RFC6455 client
+   codec (masked writes, deframed reads, ping->queued pong, close=EOF,
+   fragmentation-transparent). E2E test `vless_ws_dial_and_roundtrip`
+   covers upgrade -> framed vless -> echo. grpc still rejected at parse
+   time with a clear message.
+3. Per-jar history (history.json, Ctrl+H + toolbar clock + newtab quick
+   button, day-grouped searchable page, two-step clear) recorded on every
+   finished page load next to site_touch.
+4. Dark mode per jar: `theme` in config.json, themed tokens across both
+   shells, moon/sun toolbar button, newtab aurora, per-jar memory.
+5. Omnibox suggestions: debounced `suggest` IPC -> history matches
+   instantly + engine autocomplete (fetched via httpget, through the
+   tunnel when up) -> overlay rendered in the ACTIVE TAB webview (see the
+   96px invariant), arrow-key navigation via `sugsel`.
+6. Launcher always-current: `reload_launcher(fresh)` embeds the
+   celebration in the document + the poll thread fingerprints the shelf
+   every ~2s and fires `ShelfChanged` — a new jar shows up without any
+   focus event. This closes the user-reported "generated jar never
+   appeared in the launcher list" bug class for good.
+7. Tab close-button hover square is centered now (display:flex — the old
+   display:block switch killed the flex centering).
 
 **What the next AI should look at first:**
 
-- The `launcher_vpn` section's UI is getting long — a "config details"
-  expand per row (show parsed server/port/kind/transport) would be nice.
-- `wg.rs` pump loop step 6/7 has two vestigial blocks (the `secs` retransmit
-  heuristic works, the `wall.elapsed() > Duration::ZERO` block is dead) —
-  clean them up if touching WG.
+- `launcher_vpn` section's UI is getting long — a "config details" expand
+  per row (show parsed server/port/kind/transport) would be nice.
+- REALITY (security=reality) vless links parse but WILL NOT connect
+  (needs a uTLS-style fingerprinted ClientHello — a big lift). VMess
+  protocol dialing is still unimplemented (clear error); ss:// is
+  rejected at parse. Sub imports count these as skipped.
+- The suggest dropdown currently renders only in the ACTIVE tab; if the
+  user switches tabs mid-typing the overlay stays in the hidden tab
+  (harmless — next keystroke re-renders). A per-window "which webview
+  owns the overlay" tracker would polish it.
 - The ideas backlog above is all still valid; `duptab` on internal pages
   still no-ops (needs the same title-based restore rebuild_all_tabs uses).
 - The UI matrix lives in the SANDBOX at
   `/home/z/my-project/scripts/ui_matrix.sh` — recreate from history.md's
-  v3.9.4 entry if the sandbox was recycled. It needs the page dump + an
+  v3.10.0 entry if the sandbox was recycled. It needs the page dump + an
   `window.ipc` stub; every check asserts IPC-count == 1 (regression for
-  the double-bind class) and zero console errors.
+  the double-bind class) and zero console errors. 56 checks as of 3.10.0.

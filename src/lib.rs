@@ -76,6 +76,9 @@ pub struct Settings {
     /// connect the last-used VPN config automatically when a jar starts
     #[serde(default)]
     pub vpn_auto_connect: bool,
+    /// last imported VPN subscription URL (kept for one-click re-import)
+    #[serde(default)]
+    pub vpn_sub_url: String,
 }
 
 
@@ -122,6 +125,9 @@ pub struct Config {
     pub color: usize,
     #[serde(default)]
     pub created: u64,
+    /// UI theme for this jar's internal pages: "light" (default) or "dark".
+    #[serde(default)]
+    pub theme: String,
 }
 
 pub const ENGINES: [(&str, &str, &str); 5] = [
@@ -158,6 +164,22 @@ pub struct SiteEntry {
     #[serde(default)]
     pub last: u64,
 }
+
+// ---------------------------------------------------------------- history
+
+/// One visited page, newest first. Kept per jar in profile/history.json.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct HistoryEntry {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub host: String,
+    pub ts: u64,
+}
+
+/// Cap for history.json — keeps the file small and the page fast.
+pub const HISTORY_CAP: usize = 2000;
 
 // ---------------------------------------------------------------- instance
 
@@ -232,7 +254,7 @@ impl App {
             let _ = save_config(
                 &root,
                 &name,
-                &Config { color, created: now(), engine: "google".into() },
+                &Config { color, created: now(), engine: "google".into(), theme: String::new() },
                 false,
             );
         }
@@ -264,6 +286,22 @@ impl App {
 
     pub fn engine(&self) -> String {
         self.config().engine
+    }
+
+    // ---- theme ----
+
+    /// this jar's UI theme ("light" or "dark"; empty = light for back-compat)
+    pub fn theme(&self) -> &'static str {
+        match self.config().theme.as_str() {
+            "dark" => "dark",
+            _ => "light",
+        }
+    }
+
+    pub fn set_theme(&self, theme: &str) {
+        let mut c = self.config();
+        c.theme = if theme == "dark" { "dark".into() } else { "light".into() };
+        let _ = save_config(&self.root, &self.name, &c, true);
     }
 
     // ---- registry (colors per instance, shared at the root) ----
@@ -387,6 +425,39 @@ impl App {
         let mut v = self.sites();
         v.retain(|s| !s.host.eq_ignore_ascii_case(host));
         let _ = write_json_atomic(&self.profile.join("sites.json"), &v);
+    }
+
+    // ---- history ----
+
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        read_json(&self.profile.join("history.json")).unwrap_or_default()
+    }
+
+    /// Record a page visit. Re-visiting the same URL moves it to the top with
+    /// a fresh timestamp instead of piling up duplicates; consecutive repeats
+    /// (reload, hash jumps) collapse to one entry.
+    pub fn history_push(&self, url: &str, title: &str) {
+        let url = url.trim();
+        if url.is_empty() || !url.starts_with("http") {
+            return; // internal pages and blanks never enter history
+        }
+        let host = host_of(url);
+        if host.is_empty() || host == "about" {
+            return;
+        }
+        let mut v = self.history();
+        let title = if title.trim().is_empty() { host.clone() } else { title.trim().to_string() };
+        v.retain(|h| h.url != url);
+        v.insert(
+            0,
+            HistoryEntry { url: url.to_string(), title, host, ts: now() },
+        );
+        v.truncate(HISTORY_CAP);
+        let _ = write_json_atomic(&self.profile.join("history.json"), &v);
+    }
+
+    pub fn history_clear(&self) {
+        let _ = write_json_atomic(&self.profile.join("history.json"), &Vec::<HistoryEntry>::new());
     }
 
     // ---- logs ----
@@ -526,7 +597,7 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
     let _ = save_config(
         &app.root,
         &name,
-        &Config { color, created: now(), engine: "google".into() },
+        &Config { color, created: now(), engine: "google".into(), theme: String::new() },
         false,
     );
 
@@ -632,7 +703,7 @@ pub fn rename_instance(
         let _ = save_config(
             &app.root,
             &want,
-            &Config { color: kept_color, created: now(), engine: "google".into() },
+            &Config { color: kept_color, created: now(), engine: "google".into(), theme: String::new() },
             false,
         );
     }
@@ -656,7 +727,7 @@ pub fn set_instance_color(
         let _ = save_config(
             &app.root,
             &app.name,
-            &Config { color: c, created: 0, engine: app.engine() },
+            &Config { color: c, created: 0, engine: app.engine(), theme: String::new() },
             true,
         );
         app.log(&format!("launcher recolored itself -> {}", c));
@@ -681,7 +752,7 @@ pub fn set_instance_color(
         name,
         // empty engine = keep the jar's chosen search engine (merge);
         // passing "google" here used to reset it on every recolor
-        &Config { color: c, created: now(), engine: String::new() },
+        &Config { color: c, created: now(), engine: String::new(), theme: String::new() },
         true,
     );
     app.log(&format!("recolor instance {} -> {}", name, c));
@@ -880,6 +951,10 @@ fn save_config(root: &Path, name: &str, c: &Config, merge: bool) -> std::io::Res
         if !c.engine.is_empty() {
             old.engine = c.engine.clone();
         }
+        // theme follows the engine pattern: empty = keep the jar's choice
+        if !c.theme.is_empty() {
+            old.theme = c.theme.clone();
+        }
         // every caller passes an explicit color (0 is a VALID palette entry —
         // the old `c.color != 0` guard made recoloring to amber a silent no-op)
         old.color = c.color;
@@ -988,6 +1063,52 @@ mod tests {
         assert!(app.downloads_dir().exists());
     }
 
+
+    #[test]
+    fn history_dedupe_order_and_clear() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_root("history-test");
+        let app = App::init(dir.join("JarBrowser"));
+        assert!(app.history().is_empty());
+        app.history_push("https://example.com/a", "A");
+        app.history_push("https://example.com/b", "B");
+        app.history_push("https://example.com/a", "A again"); // revisit: move to top, no dup
+        let h = app.history();
+        assert_eq!(h.len(), 2, "revisits must not duplicate");
+        assert_eq!(h[0].url, "https://example.com/a");
+        assert_eq!(h[0].title, "A again");
+        assert_eq!(h[1].url, "https://example.com/b");
+        assert!(h[0].ts >= h[1].ts);
+        // internal / blank / non-http never enter
+        app.history_push("", "");
+        app.history_push("about:blank", "blank");
+        assert_eq!(app.history().len(), 2);
+        // empty title falls back to the host
+        app.history_push("https://example.com/c", "  ");
+        assert_eq!(app.history()[0].title, "example.com");
+        // cap: pushing 2000 more keeps only the newest HISTORY_CAP
+        for i in 0..HISTORY_CAP + 10 {
+            app.history_push(&format!("https://example.com/{}", i), "x");
+        }
+        assert_eq!(app.history().len(), HISTORY_CAP);
+        app.history_clear();
+        assert!(app.history().is_empty());
+    }
+
+    #[test]
+    fn theme_persists_per_jar() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_root("theme-test");
+        let app = App::init(dir.join("JarBrowser"));
+        assert_eq!(app.theme(), "light"); // back-compat: missing field = light
+        app.set_theme("dark");
+        assert_eq!(app.theme(), "dark");
+        // a fresh App on the same identity reads it back from disk
+        let app2 = App::init(dir.join("JarBrowser"));
+        assert_eq!(app2.theme(), "dark");
+        app.set_theme("nonsense"); // unknown value falls back to light
+        assert_eq!(app.theme(), "light");
+    }
 
     #[test]
     fn shelf_signature_changes_on_new_jar() {

@@ -14,7 +14,7 @@
 
 `Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
 
-**🆕 v3.9.4 — the stealth-bug hunt:** duplicate-IPC bug (every launcher click quietly did its job *N* times), dead clicks on toolbar icons, DPI-safe window layout, jars keep their exe metadata, one-click config delete now asks first. [Release notes →](../../releases/latest)
+**🆕 v3.10.0 — the browsing release:** VPN **subscriptions** (paste your sub URL, every config imports; `type=ws` links finally dial), a real **History page** (`Ctrl+H`, per-jar, searchable), **dark mode** for every jar's pages (moon in the toolbar), omnibox **search suggestions** (history + engine autocomplete), and the launcher now shows a fresh jar the instant it's sealed. [Release notes →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
@@ -75,6 +75,36 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 </td></tr>
 <tr><td width="440">
 
+**Subscriptions, one paste away**<br/>
+<sub>Drop your sub URL into the VPN section — JarBrowser fetches it (through the tunnel when one is up), decodes the base64 wall and imports every WireGuard/VLESS/Trojan config it understands. Re-import refreshes in place.</sub>
+
+</td><td>
+
+<img src="docs/brands/shot-subscription.png" width="440"/>
+
+</td></tr>
+<tr><td width="440">
+
+**History that belongs to the jar**<br/>
+<sub>`Ctrl+H` (or the clock in the toolbar) opens this jar's own history — grouped by day, searchable, one click to revisit. Clearing it touches nothing else.</sub>
+
+</td><td>
+
+<img src="docs/brands/shot-history.png" width="440"/>
+
+</td></tr>
+<tr><td width="440">
+
+**Dark mode, per jar**<br/>
+<sub>The moon in the toolbar flips every internal page — start page, vault, history — to an aurora dark theme. Each jar remembers its own choice.</sub>
+
+</td><td>
+
+<img src="docs/brands/shot-newtab-dark.png" width="440"/>
+
+</td></tr>
+<tr><td width="440">
+
 **Settings that actually stick**<br/>
 <sub>Browsers folder, downloads folder, default search engine — shared across every jar of your installation.</sub>
 
@@ -89,7 +119,11 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 
 - 🫙 **Self-cloning browsers** — a new jar is the binary copying itself with a trailing marker; the marker is how jars recognize family. One exe → a whole shelf of isolated browsers.
 - 🔐 **Real isolation** — each jar: own profile, own cookie store, own vault (DPAPI on Windows / AES-256-GCM on Linux), own color icon stamped *into the exe*.
-- 🛰 **Userspace VPN, docked like an extension** — WireGuard (boringtun + smoltcp), VLESS / Trojan over TLS (rustls), SOCKS5 chaining; a local SOCKS5 inbound routes only the browser's webviews. The panel docks at the bottom of the window (`Ctrl+P`), not a tab: close it and it takes no space at all. No TUN adapter, no admin, nothing system-wide.
+- 🛰 **Userspace VPN, docked like an extension** — WireGuard (boringtun + smoltcp), VLESS / Trojan over TLS (rustls), including `type=ws` transports (the CDN-friendly kind subscriptions love), SOCKS5 chaining; a local SOCKS5 inbound routes only the browser's webviews. The panel docks at the bottom of the window (`Ctrl+P`), not a tab: close it and it takes no space at all. No TUN adapter, no admin, nothing system-wide.
+- 📥 **Subscription import** — paste a sub URL in the launcher's VPN section; every parsable config lands in your list (dedupe by name·server·port, re-import refreshes). Fetched through the tunnel when one is already up.
+- 🕰 **Per-jar history** — `Ctrl+H`: day-grouped, searchable, one click to revisit; each jar's trail is its own.
+- 🌙 **Dark mode per jar** — the toolbar moon themes every internal page; aurora gradients on the start page, glassy overlays, each jar remembers its choice.
+- 🔎 **Omnibox suggestions** — typing brings your history hits and the engine's autocomplete in a dropdown under the address bar (arrow keys + Enter); while the VPN is up, suggestion requests ride the tunnel too.
 - 🔑 **Chrome-style password vault** — save bubble on login, autofill on revisit, per-site data pages.
 - ⬇️ **Downloads land where you chose** — one configured folder for every jar, completion toasts.
 - 🪶 **Tiny & static** — ~3 MB exe, ~1 MB deb. No installer; runs from any folder.
@@ -101,7 +135,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -202,6 +236,9 @@ MIT — do whatever, no warranty.
 | **یه مرورگرِ کامل داخل هر شیشه** — تب‌ها، نوار آدرس (آدرس یا جستجو)، خزانه‌ی پسورد به سبک کروم، شلِ تیره‌ی بومی. کل پنجره = کل شیشه. | <img src="docs/brands/shot-browser-full.png" width="440"/> |
 | **وی‌پی‌ان مثل یه اکستنشن** — آیکون صاعقه توی تولبار (یا `Ctrl+P`) یه پنل باریک پایینِ پنجره داک می‌کنه — کانفیگ رو انتخاب کن، وصل شو، آمار زنده رو ببین — و صفحه‌ت جاش رو گم نمی‌کنه. بدون تب، بدون شلوغی: بستیش صفر فضا می‌گیره. | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
 | **اتاق کنترلِ وی‌پی‌انِ لانچر** — تانل‌های WireGuard / VLESS / Trojan / SOCKS5 داخل خودِ برنامه اجرا می‌شن و فقط پنجره‌های جَربِرَوزِر ازشون رد می‌شن. کانفیگ‌ها، اتصال خودکار، آمار زنده. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **سابسکریپشن با یه paste** — لینک ساب رو توی بخش وی‌پی‌ان بنداز؛ خودش می‌گیره (اگه تونل وصل باشه از توی تونل)، دیکد می‌کنه و همه‌ی کانفیگ‌های قابل‌پارس رو وارد می‌کنه. | <img src="docs/brands/shot-subscription.png" width="440"/> |
+| **هیستوری مخصوصِ هر شیشه** — `Ctrl+H` هیستوری خودِ همین شیشه رو باز می‌کنه — گروه‌بندی روزانه، قابل جستجو، یه کلیک تا بازگشت. | <img src="docs/brands/shot-history.png" width="440"/> |
+| **دارک‌مود، برای هر شیشه** — ماهِ تولبار همه‌ی صفحه‌های داخلی رو به تم تیره‌ی آرورا می‌بره؛ هر شیشه انتخاب خودش رو یادش می‌مونه. | <img src="docs/brands/shot-newtab-dark.png" width="440"/> |
 | **تنظیماتِ واقعی** — پوشه‌ی مرورگرها، پوشه‌ی دانلودها، موتور جستجوی پیش‌فرض؛ مشترک بین همه‌ی شیشه‌های نصب. | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
 
 ## ✨ چرا جذابه؟
@@ -219,7 +256,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 
@@ -276,6 +313,9 @@ MIT — do whatever, no warranty.
 | **每个罐子里都是完整浏览器**：多标签、地址栏（网址或搜索）、Chrome 式密码库、原生深色外壳。整个窗口就是整个罐子。 | <img src="docs/brands/shot-browser-full.png" width="440"/> |
 | **像扩展一样的 VPN**：工具栏的闪电按钮（或 `Ctrl+P`）在窗口底部停靠一条纤细的 VPN 面板——选配置、连接、看实时统计——页面位置一动不动。不是标签页，零占位：关掉就消失。 | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
 | **启动器的 VPN 控制室**：WireGuard / VLESS / Trojan / SOCKS5 隧道在应用内部运行，只有 JarBrowser 的窗口走隧道。配置、自动连接、实时统计。 | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **订阅一步导入** — 把订阅链接粘进 VPN 区：程序自动抓取（隧道在线时走隧道）、解码 base64 墙、导入所有能解析的配置，重复导入原地刷新。 | <img src="docs/brands/shot-subscription.png" width="440"/> |
+| **属于这个罐子的历史** — `Ctrl+H` 打开本罐自己的历史：按天分组、可搜索、一键回访。 | <img src="docs/brands/shot-history.png" width="440"/> |
+| **每罐一主题** — 工具栏的月亮把所有内置页面切换成极光暗色主题，每个罐子各自记住自己的选择。 | <img src="docs/brands/shot-newtab-dark.png" width="440"/> |
 | **真正生效的设置**：浏览器文件夹、下载文件夹、默认搜索引擎——整个安装的所有罐子共享。 | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
 
 ## ✨ 亮点
@@ -293,7 +333,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -350,6 +390,9 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | **Внутри каждой банки — полноценный браузер**: вкладки, адресная строка (URL или поиск), хранилище паролей в стиле Chrome, тёмный нативный шелл. Всё окно = вся банка. | <img src="docs/brands/shot-browser-full.png" width="440"/> |
 | **VPN как расширение**: болт на панели (или `Ctrl+P`) пристыковывает к низу окна тонкую VPN-панель — выбрал конфиг, подключился, смотри живую статистику — а страница остаётся на месте. Не вкладка, не мусор: закрыл — занимает ноль места. | <img src="docs/brands/shot-vpn-dock.png" width="440"/> |
 | **Пульт VPN в лаунчере**: туннели WireGuard / VLESS / Trojan / SOCKS5 работают внутри приложения, через них идут только окна JarBrowser. Конфиги, автоподключение, живая статистика. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
+| **Подписка в один встав** — вставьте ссылку подписки в разделе VPN: приложение само скачает её (через туннель, если он поднят), декодирует base64-стену и импортирует все читаемые конфиги. | <img src="docs/brands/shot-subscription.png" width="440"/> |
+| **История, принадлежащая банке** — `Ctrl+H` открывает историю именно этой банки: по дням, с поиском, клик — и вы вернулись. | <img src="docs/brands/shot-history.png" width="440"/> |
+| **Тёмная тема для каждой банки** — луна на панели переключает все внутренние страницы в тёмную «полярную» тему; выбор запоминается у каждой банки свой. | <img src="docs/brands/shot-newtab-dark.png" width="440"/> |
 | **Настройки, которые правда работают**: папка браузеров, папка загрузок, поисковик по умолчанию — общие для всех банок установки. | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
 
 ## ✨ Что цепляет
@@ -367,7 +410,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 | ОС | Как |
 |---|---|
 | **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest) — положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.9.4-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.0-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня, ничего не ломается.
 
@@ -395,5 +438,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.9.4 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v3.10.0 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>
