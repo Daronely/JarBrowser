@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.9.119 | **The liquid release** — a frameless window with our own caption row (brand · tabs · `+` · drag · min/max/close), real site favicons in the tabs, a liquid-glass UI pass, the theme switch moved into Settings, and `Jar.exe <url>` to open a link in a jar. The big fix: **every webview must be built with the SAME proxy options** — the "VPN on → white page, no new tab" bug was WebView2 refusing a second environment for the same user-data folder with different `--proxy-server` args. There is now ONE local proxy per process (bound before the first webview) whose route is switched internally, so a connect/disconnect never rebuilds a tab. Linux gets its HTTP front-end (WebKitGTK cancels loads on a `socks5://` proxy), plus WireGuard handshake retransmit, boringtun queue flush, WS control-frame cap, `e.code` hotkeys, dark-theme form colors, favicons. See history.md. |
 | 4.4.104 | **The second pass** — a fresh review of 4.4.82 found 22 more defects, several caused by the first pass: the "act on the sending tab" wrapper undid Ctrl+Tab / Ctrl+W, `suggest` in the web-page allow-list leaked the jar's history, pages could forge hotkeys, the dock swallowed shortcuts, the new probe made working configs fail, the badge files in the shelf fingerprint reloaded the launcher on every page load, WG endpoints blocked the UI thread on DNS. All fixed; see history.md. |
 | 4.4.82 | **The hardening release** — 82 fixes + 4 features. The launcher's VPN manager was entirely dead (innerHTML never runs scripts), every VPN state change rebuilt every tab, keyboard shortcuts were dead while a page had focus, the .deb could not create jars (read-only /usr/bin), a hostile page could drive privileged IPC, VLESS domain targets used the wrong address-type bytes, WireGuard could never pass its own probe and leaked a pump thread per connection, VPN stats were always zero. New: traffic sparkline, per-config details + copy link, most-visited tiles, accent-aware contrast. See history.md for the numbered list. |
 | 3.10.1 | **Polish & artwork**: owner-made launcher logo + EN/ZH/RU banners in the README (FA keeps its old banner per the owner; banners as ~240KB progressive JPEG, text verified crisp), dump-test theme-leak fix (dark variants wrote theme=dark into the sandbox profile — light pages rendered dark on the NEXT run; restore light after rendering), history day-header glass veil (`--bg-veil` token in both shells), webkit blur prefix + card press state, civil-date unit tests, duplicate vault CSS rule removed |
@@ -169,6 +170,53 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v4.9.119
+
+- **Every webview is built with the SAME proxy options.** WebView2 refuses a
+  second environment for the same user-data folder with different browser
+  arguments, so a tab created with `--proxy-server` while its siblings were
+  created without it fails to build — the window goes white and no new tab
+  can ever open. `LOCAL_PROXY` is set ONCE in `main()`, before the first
+  webview, and `proxy_config()` is applied to the launcher, the chrome strip,
+  every tab and the VPN dock. Never make the endpoint depend on the VPN state.
+- **The local proxy outlives every tunnel.** `Inbound::start` binds once;
+  `Route::Direct` / `Route::Tunnel` is a value the accept loops read per
+  connection. Connect/disconnect therefore never touches a webview (no page
+  reload, no tab rebuild) and can never break tab creation.
+- **Linux must use the HTTP front-end.** WebKitGTK *cancels every page load*
+  when handed a `socks5://` proxy URI (verified under Xvfb: the tab title
+  arrives, the body never paints). `ProxyConfig::Http` + the inbound's
+  `serve_http` (CONNECT + absolute-URI GET) is what Linux gets; SOCKS5 stays
+  for Windows/Chromium (no DNS leak).
+- **The window is frameless: the parent window must stay visible around the
+  webviews.** A child webview swallows the mouse, so the OS hit-test never
+  reaches the parent; the 6 px `GUTTER` is where resizing happens (and it is
+  0 while maximized). `relayout()` owns every bound — including the
+  launcher's, which is now a CHILD webview too.
+- **On Windows, disable tao's undecorated shadow** (`set_undecorated_shadow(false)`):
+  with it, tao's `WM_NCHITTEST` only handles the TOP edge. And do NOT let the
+  OS maximize a frameless Windows window — it covers the taskbar; maximize to
+  the monitor work area ourselves (`work_area()`).
+- **Restoring must drop the OS maximize state first** (`set_maximized(false)`),
+  otherwise the WM ignores the geometry we set and "restore" does nothing.
+- **Hotkeys match `e.code`, never `e.key`.** `e.key` is the character the
+  layout produces, so on a Persian/Arabic/Cyrillic keyboard every shortcut
+  died. `ui::user_js()` exposes `JarBrowser.hkKey` so the UI matrix can assert
+  the mapping.
+- **Form controls inherit the theme** (both shells set `color` on
+  `input/textarea/select` plus `::placeholder` and `:-webkit-autofill`): an
+  unstyled input is BLACK text, which on the dark shell was invisible.
+- **`parse_config` / `favicon` never block the UI thread** — the favicon fetch
+  runs on the VPN runtime and answers through `UserEvent::FaviconReady`.
+- **boringtun: retransmit the handshake on a real timer** (a connect attempt
+  encapsulates exactly one data frame, so a frame-counted timer never fires)
+  **and repeat `decapsulate` with an empty datagram** until `Done` — that is
+  what flushes the packets queued during the handshake.
+- **WebSocket control frames are capped at 125 bytes** (RFC 6455); without the
+  cap a hostile peer can make us buffer a 16 MB ping.
+- **wry's WebKitGTK backend is X11-only** (`build_as_child` returns
+  `UnsupportedWindowHandle` on Wayland): always run with `GDK_BACKEND=x11`.
 
 ## New invariants since v4.4.103
 
@@ -506,12 +554,15 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 
 ```bash
 # deps: libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev pkg-config (Debian 12+)
-cargo test                            # 70 unit + 4 E2E green
-cargo clippy --release --all-targets  # 0 warnings (Linux AND windows-gnu)
+cargo test                            # 78 unit + 4 E2E green
+cargo clippy --all-targets            # 0 warnings (Linux AND windows-gnu)
 cargo build --release
 JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump   # render every page for UI tests
-node scripts/ui_matrix.mjs /tmp/pages              # 88 checks, needs `npm i playwright`
+node scripts/ui_matrix.mjs /tmp/pages              # 92 checks, needs `npm i playwright`
+node scripts/ui_verify.mjs /tmp/pages              # 42 checks (window, favicons, hotkeys, theme)
 node scripts/screenshots.mjs /tmp/pages /tmp/raw   # then: python3 scripts/screenshots.py
+bash scripts/run_ui.sh Zephyr42 "" 10 /tmp/shot.png          # run the REAL window under Xvfb
+bash scripts/test_window_linux.sh                            # caption buttons, drag, edge resize
 # Windows type-check without a Windows box:
 rustup target add x86_64-pc-windows-gnu
 cargo check --target x86_64-pc-windows-gnu --all-targets   # needs mingw-w64 for aws-lc-sys
@@ -575,6 +626,54 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
   3.10.0; the browser chrome strip itself is always dark today).
 - History page: date-range jump, per-day collapse, "most visited" view
   (per-jar history + Ctrl+H + toolbar clock shipped in 3.10.0).
+
+## Hand-off notes from the v4.9.119 session (read this third)
+
+**What this session did** (owner request: fix the VPN white-page bug, the
+launcher logo, favicons on the left of the tabs, hotkeys on a Persian
+keyboard, invisible typing on the dark theme, theme into Settings, a
+Chrome-like title bar, a liquid UI, Linux support, a prettier README — plus a
+general bug hunt):
+
+1. **The VPN white-page bug was a WebView2 environment conflict** (see the
+   invariants). The fix is structural: one local proxy per process, constant
+   endpoint, route switched internally. Do NOT reintroduce per-tab proxy
+   configuration or any tab rebuild on a VPN state change.
+2. **WebKitGTK ignores/cancels SOCKS5 proxies** in this stack, so Linux now
+   uses the inbound's HTTP front-end. Both front-ends share one route and one
+   set of stats.
+3. **The window is frameless.** Caption buttons, drag and maximize are IPC
+   commands (`windrag`, `winmin`, `winmax`, `winclose`) answered by
+   `chrome_msg` — and they are NOT in the tab allow-list, so a web page can
+   never move or close the window.
+4. **Verified on Linux for real**: the app runs under Xvfb
+   (`scripts/run_ui.sh`), the window frame was driven with xdotool
+   (`scripts/test_window_linux.sh`: maximize / restore / drag / left+bottom
+   edge resize / minimize / close all pass), and the page load path through
+   the local proxy was confirmed against a local HTTP server.
+5. **UI verification is two scripts now**: `ui_matrix.mjs` (92 checks, the
+   old regression bar) and `ui_verify.mjs` (42 checks for the window, the
+   favicons, the key mapping, the theme and the glass). Both need
+   `PW_CHROME=/path/to/chrome` when the bundled Chromium is missing, and the
+   launch flags `--headless=new --no-sandbox --disable-gpu`.
+6. **Windows code could not be executed here** (only cross-checked): the
+   GDI work-area snippet was compiled for `x86_64-pc-windows-gnu` in a
+   scratch crate, and every tao call used is verified in tao's source. If CI
+   is red on Windows, start with `work_area()` and `set_undecorated_shadow`.
+
+**What the next AI should look at first:**
+
+- **VMess dialing** is still unimplemented (`dial()` returns a clear error);
+  `ss://` is rejected at parse; REALITY is refused at parse time.
+- **UDP / QUIC** through the tunnel is not supported (HTTP/3 falls back).
+- **WireGuard DNS resolves out of tunnel** (the `DNS =` field is parsed and
+  unused).
+- **Linux VPN routing depends on WebKitGTK honouring the proxy setting** —
+  in this sandbox it did NOT (traffic went direct and the page still loaded),
+  so verify on a real desktop before claiming the Linux tunnel works.
+- **History / site stats are still written on the UI thread** per navigation.
+- The ideas backlog is still valid (bookmarks, per-tab VPN, kill-switch,
+  split tunneling, light-theme chrome, per-jar favicons for the newtab grid).
 
 ## Hand-off notes from the v4.4.82 session (read this second)
 

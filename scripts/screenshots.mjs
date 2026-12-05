@@ -11,7 +11,11 @@ import fs from 'node:fs';
 const dir = process.argv[2] || '/tmp/pages';
 const out = process.argv[3] || '/tmp/shots-raw';
 fs.mkdirSync(out, { recursive: true });
-const browser = await chromium.launch();
+const launchOpts = {
+  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--headless=new'],
+};
+if (process.env.PW_CHROME) launchOpts.executablePath = process.env.PW_CHROME;
+const browser = await chromium.launch(launchOpts);
 
 async function shot(file, name, { w = 1440, h = 900, pre } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
@@ -19,6 +23,10 @@ async function shot(file, name, { w = 1440, h = 900, pre } = {}) {
   await p.addInitScript(() => { window.__ipc = []; window.ipc = { postMessage: (s) => window.__ipc.push(s) }; });
   await p.goto('file://' + path.join(dir, file));
   await p.waitForTimeout(300);
+  await p.evaluate(() => {
+    if (!window.__ipc) window.__ipc = [];
+    if (!window.ipc) window.ipc = { postMessage: (s) => window.__ipc.push(s) };
+  });
   if (pre) await pre(p);
   await p.waitForTimeout(150);
   await p.screenshot({ path: path.join(out, name + '.png') });
@@ -54,6 +62,14 @@ await shot('launcher_full.html', 'subscription', { w: 1280, h: 577, pre: async (
 }});
 await shot('chrome.html', 'chrome', { h: 96, pre: async (p) => {
   await p.evaluate((t) => window.JarChrome.setTabs(t, 0), TABS);
+  // real favicons (as the app pushes them after a navigation)
+  await p.evaluate(() => {
+    const px = (r, g, b) => 'data:image/svg+xml;base64,' + btoa(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="rgb(${r},${g},${b})"/></svg>`);
+    window.JarChrome.setFav('github.com', px(36, 41, 46));
+    window.JarChrome.setFav('news.ycombinator.com', px(255, 102, 0));
+    window.JarChrome.setFav('rust-lang.org', px(183, 65, 14));
+  });
 }});
 await shot('newtab.html', 'newtab');
 await shot('newtab_dark.html', 'newtab-dark', { w: 1280, h: 577 });

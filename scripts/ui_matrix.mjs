@@ -9,7 +9,11 @@ import path from 'node:path';
 
 const dir = process.argv[2] || '/tmp/pages';
 const fileUrl = (f) => 'file://' + path.join(dir, f);
-const browser = await chromium.launch();
+const launchOpts = {
+  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--headless=new'],
+};
+if (process.env.PW_CHROME) launchOpts.executablePath = process.env.PW_CHROME;
+const browser = await chromium.launch(launchOpts);
 let pass = 0, fail = 0;
 const failures = [];
 
@@ -30,6 +34,10 @@ async function open(file, { width = 1280, height = 900 } = {}) {
   });
   await p.goto(fileUrl(file));
   await p.waitForTimeout(150);
+  await p.evaluate(() => {
+    if (!window.__ipc) window.__ipc = [];
+    if (!window.ipc) window.ipc = { postMessage: (s) => window.__ipc.push(s) };
+  });
   return { p, errors, ctx };
 }
 const msgs = (p) => p.evaluate(() => window.__ipc.map((s) => JSON.parse(s)));
@@ -170,7 +178,9 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   const cardBg = await p.$eval('.card', (e) => getComputedStyle(e).backgroundImage);
   check('launcher_full: jar cards keep their glass gradient', cardBg.includes('gradient'), cardBg);
   const cardRadius = await p.$eval('.card', (e) => getComputedStyle(e).borderRadius);
-  check('launcher_full: jar cards keep their 20px radius', cardRadius.startsWith('20px'), cardRadius);
+  // (the liquid pass rounded the cards to 22px — the point of the check is
+  // that an injected section stylesheet must not restyle them)
+  check('launcher_full: jar cards keep their own radius', cardRadius.startsWith('22px'), cardRadius);
   check('launcher_full: zero console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
@@ -183,12 +193,12 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
     { title: 'Two', url: 'https://two.example' },
   ], 0));
   // toolbar buttons resolve through the SVG icon
-  for (const id of ['back', 'fwd', 'reload', 'vault', 'history', 'theme', 'settings']) {
+  for (const id of ['back', 'fwd', 'reload', 'vault', 'history', 'settings']) {
     await p.click('#' + id + ' svg');
   }
   let m = await msgs(p);
   const got = m.map((x) => x.cmd);
-  for (const want of ['back', 'forward', 'reload', 'vault', 'history', 'theme', 'settings']) {
+  for (const want of ['back', 'forward', 'reload', 'vault', 'history', 'settings']) {
     check(`chrome: #${want} icon click fires`, got.includes(want), got.join(','));
   }
   // vpn bolt toggles
@@ -229,10 +239,12 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.keyboard.press('Control+t');
   m = await msgs(p);
   check('chrome: Ctrl+T new tab', m.some((x) => x.cmd === 'newtab'));
-  // jarbtn opens a NEW tab (it used to destroy the current one)
-  await p.click('#jarbtn');
-  m = await msgs(p);
-  check('chrome: jar button opens a new tab', m.some((x) => x.cmd === 'newtab'), JSON.stringify(m.slice(-1)));
+  // the caption buttons live in the tab row (the window is frameless)
+  for (const [id, cmd] of [['wmin', 'winmin'], ['wmax', 'winmax'], ['wclose', 'winclose']]) {
+    await p.click('#' + id);
+    m = await msgs(p);
+    check(`chrome: #${id} sends ${cmd}`, m.some((x) => x.cmd === cmd), JSON.stringify(m.slice(-1)));
+  }
   // keyboard: a focused tab switches with Enter
   await p.evaluate(() => window.JarChrome.setTabs([
     { title: 'A', url: 'https://a.example' }, { title: 'B', url: 'https://b.example' }], 0));

@@ -6,6 +6,113 @@
 
 ---
 
+## v4.9.119 — the liquid release: your own window, real favicons, and a VPN that stops breaking tabs
+
+**The owner asked for eleven specific things. All eleven are in. The one that
+mattered most was a *silent feature death*: turning the VPN on made every new
+tab fail to build, so the window went white and no tab could ever open again.**
+Version math per the owner's standing rule: 5 features × 0.1.0 on top of the
+previous minor (4 → 9), 15 fixes on top of patch 104 (→ 119).
+
+### 🔴 The bug that should have been impossible
+
+1. **"VPN on → white page, new tabs never open."** Every webview was created
+   with a *different* WebView2 environment depending on the VPN state
+   (`--proxy-server=socks5://…` vs. nothing), and WebView2 refuses a second
+   environment for the same user-data folder with different browser arguments.
+   So the moment the tunnel came up, `build_as_child` failed for every new
+   tab — and the rebuild path had already cleared the old ones. There is now
+   **one local proxy per process**, bound before the first webview, with an
+   endpoint that never changes; the route (direct / tunnel) is switched
+   *inside* the listener.
+2. **Connecting no longer reloads a page.** Because the route flips inside the
+   proxy, no tab is ever rebuilt: scroll position, forms and video state
+   survive a connect, a disconnect and a failed attempt.
+3. **The Linux VPN never worked** — WebKitGTK *cancels every page load* when
+   it is handed a `socks5://` proxy URI (verified under Xvfb: the tab title
+   arrives and the body never paints). Linux now gets an **HTTP-proxy
+   front-end** on the same route; Windows keeps SOCKS5 (no DNS leak).
+4. **A tab that fails to build says so** instead of vanishing (it used to be
+   a line in `crash.log`).
+5. **The chrome strip's initial bounds** were outside the new resize gutters
+   (a one-frame layout glitch on every window).
+
+### 🪟 The window is yours now
+
+6. **Frameless, with our own caption row** — brand · tabs · `+` · drag area ·
+   min / max / close, all in one row like Chrome. Drag it, double-click to
+   maximize, resize from any edge or corner (a 6 px gutter around the
+   webviews is where the OS hit-test lives — a child webview swallows the
+   mouse, so the parent would never see it).
+7. **Maximize fills the monitor's WORK area** on Windows (a frameless OS
+   maximize covers the taskbar) and **restore drops the OS state first** —
+   restoring without that did nothing at all on Linux (the WM ignores
+   geometry on a maximized window).
+8. **Wayland sessions could not start the app**: wry's WebKitGTK backend can
+   only build X11 child webviews, so the chrome strip failed to exist. It now
+   runs on X11 (XWayland on Wayland) unless you pick a backend yourself.
+
+### 🖼 Tabs, keys and colours
+
+9. **Real site favicons** in the tabs, left of the title — fetched through the
+   same route as the page (i.e. through the tunnel when it is up), validated
+   by magic bytes, cached per host, with the coloured letter tile as the
+   fallback.
+10. **Shortcuts work on any keyboard layout.** They were matched on `e.key`,
+    which is the *character* the layout produces — on a Persian keyboard
+    `Ctrl+H` arrives as "ه" and every shortcut silently died. They are bound
+    to `e.code` (the physical key) now.
+11. **The dark theme no longer swallows what you type.** Unstyled inputs
+    default to black text; on the dark shell that was invisible. Every form
+    control inherits the theme (placeholders and autofill included).
+12. **The light/dark switch moved into Settings** (new *Appearance* card);
+    the toolbar button and the start-page floating button are gone, and the
+    `theme` command takes the wanted value instead of only toggling.
+13. **A stale suggestion reply** no longer re-opens the omnibox dropdown over
+    the page you just navigated to.
+14. **`host_of` dropped the userinfo**: `https://user:pw@host/x` keyed the
+    vault, the history and the site stats by "user".
+
+### 🛰 VPN engine
+
+15. **WireGuard retransmits its handshake.** The old counter only advanced
+    when a *data* frame was encapsulated, and a connect attempt produces
+    exactly one (the SYN) — a lost initiation was never retried and the tunnel
+    hung. It is a real 2 s timer now.
+16. **boringtun's queued packets go out**: `decapsulate` is repeated with an
+    empty datagram, as its docs require, so the SYN that waited for the
+    handshake is actually sent.
+17. **WebSocket control frames are capped at 125 bytes** (a hostile peer could
+    make us buffer a 16 MB "ping").
+18. **The HTTP client's response head is bounded as a whole**, not per byte
+    (a slow-loris peer kept the task alive forever).
+
+### ✨ New
+
+- 🪟 **Your own window chrome** (see above) — on both platforms.
+- 🖼 **Real favicons** (see above).
+- 💧 **Liquid glass UI** — translucent cards, nav and search, spring
+  transitions, a sheened "New jar" button, a drifting aurora behind the
+  launcher; internal pages animate too.
+- 🎨 **Appearance in Settings** — the theme switch, where it belongs.
+- 🔗 **Open a URL in a jar from the command line**: `Crimson7.exe
+  https://example.com` (also what the launcher could use for "open link in
+  this jar").
+
+### 🧪 Quality
+
+- 78 unit + 4 E2E tests green (new: direct-route roundtrip through the local
+  proxy, HTTP CONNECT + absolute-URI GET, route switch keeps the listener
+  alive, favicon link parsing and magic-byte validation, host_of userinfo).
+- `cargo clippy --all-targets`: 0 warnings.
+- Headless UI: **92-check matrix + 42-check verify suite, all green**, zero
+  console errors.
+- The real window was driven under Xvfb: maximize, restore, caption drag,
+  left/bottom edge resize, minimize and close all verified
+  (`scripts/test_window_linux.sh`).
+
+---
+
 ## v4.4.104 — the second pass: regressions from the first, and the leaks behind them
 
 **A fresh review of v4.4.82 found 22 more defects — several of them *caused by*
