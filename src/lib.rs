@@ -433,7 +433,7 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
             if !is_family {
                 continue;
             }
-            if !has_marker(&path) {
+            if !marker_present(&path) {
                 continue;
             }
             let stem = match path.file_stem().and_then(|s| s.to_str()) {
@@ -500,14 +500,7 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
 
     let color = match color {
         Some(c) => c % 16,
-        None => {
-            // distinct from the launcher's color when possible
-            let mut c = random_color();
-            if c == app.color {
-                c = (c + 1) % 16;
-            }
-            c
-        }
+        None => pick_shelf_color(app),
     };
 
     let target = exe_file(&app.exe_dir, &name);
@@ -654,14 +647,24 @@ pub fn set_instance_color(
     color: usize,
     icon_swapper: &dyn Fn(&Path, usize) -> Result<(), String>,
 ) -> Result<(), String> {
+    let c = color % 16;
+    // the launcher itself: stamp its own exe + own config (registry has no
+    // entry for self) — its shelf card then shows the new color too
     if name.eq_ignore_ascii_case(&app.name) {
-        return Err("The launcher cannot change its own color here.".into());
+        icon_swapper(&app.exe_path, c)?;
+        let _ = save_config(
+            &app.root,
+            &app.name,
+            &Config { color: c, created: 0, engine: app.engine() },
+            true,
+        );
+        app.log(&format!("launcher recolored itself -> {}", c));
+        return Ok(());
     }
     let exe = exe_file(&app.exe_dir, name);
     if !exe.exists() {
         return Err(format!("\"{}\" not found.", name));
     }
-    let c = color % 16;
     icon_swapper(&exe, c)?;
 
     let mut reg = app.registry();
@@ -764,6 +767,27 @@ pub fn random_color() -> usize {
     rand::thread_rng().gen_range(0..16)
 }
 
+/// Pick a color for a NEW jar that looks distinct on the shelf: prefer
+/// palette entries not used by existing jars (then one differing from the
+/// launcher itself). Falls back to random only when the shelf is a rainbow.
+pub fn pick_shelf_color(app: &App) -> usize {
+    let used: std::collections::HashSet<usize> =
+        list_instances(app).iter().map(|i| i.color).collect();
+    let free: Vec<usize> = (0..16usize).filter(|c| !used.contains(c)).collect();
+    if free.is_empty() {
+        let mut c = random_color();
+        if c == app.color {
+            c = (c + 1) % 16;
+        }
+        return c;
+    }
+    // among free colors avoid the launcher's own color too if possible
+    let preferred: Vec<usize> = free.iter().copied().filter(|c| *c != app.color).collect();
+    let pool: &[usize] = if preferred.is_empty() { &free } else { &preferred };
+    use rand::seq::SliceRandom;
+    pool[rand::thread_rng().gen_range(0..pool.len())]
+}
+
 fn sanitize(stem: &str) -> String {
     let cleaned: String = stem
         .chars()
@@ -856,7 +880,7 @@ fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()
     fs::rename(&tmp, p)
 }
 
-fn has_marker(path: &Path) -> bool {
+pub fn marker_present(path: &Path) -> bool {
     use std::io::Read;
     use std::io::Seek;
     // tail read: only the last MARKER.len() bytes (the exe is ~3 MB)

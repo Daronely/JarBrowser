@@ -725,13 +725,13 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::CreateDone(name, color)) => {
-                // jar sealed on the background thread: refresh the shelf and
-                // celebrate the new jar (pulse highlight + launch shortcut)
+                // jar sealed (or recolored) on the background thread: refresh
+                // the shelf and celebrate (pulse highlight + toast)
                 for w in wins.values_mut() {
                     if w.is_launcher {
                         reload_launcher(&app, w);
                         // tell the fresh page the seal is done (clears any
-                        // busy button after reloads) + pulse the new card
+                        // busy button after reloads) + pulse the card
                         eval(&w.chrome, "document.dispatchEvent(new Event('create-done'));");
                         let jname = serde_json::to_string(&name).unwrap_or_default();
                         let _ = color;
@@ -1030,22 +1030,23 @@ fn chrome_msg(
                 // hard guarantee for reload-lost clicks)
                 return;
             }
+            // PROXY is thread_local and ONLY set on the event-loop thread:
+            // calling current_proxy() from the spawned thread would unwrap
+            // None and panic (panic=abort in release — the whole app died
+            // right after sealing the jar, which also skipped the marker
+            // re-append, hiding the jar forever). Clone it IN instead.
+            let proxy_bg = proxy.clone();
             let app2 = app.clone();
             std::thread::spawn(move || {
-                let done = match jbl::create_instance(&app2, None, None) {
+                let result = jbl::create_instance(&app2, None, None);
+                let _ = proxy_bg.send_event(match result {
                     Ok(inst) => {
                         // stamp the new exe with its jar-color icon
                         let _ = icon_swapper(&inst.exe_path, inst.color);
-                        Some((inst.name, inst.color))
+                        UserEvent::CreateDone(inst.name, inst.color)
                     }
-                    Err(e) => {
-                        let _ = current_proxy().send_event(UserEvent::CreateFailed(e));
-                        None
-                    }
-                };
-                if let Some((name, color)) = done {
-                    let _ = current_proxy().send_event(UserEvent::CreateDone(name, color));
-                }
+                    Err(e) => UserEvent::CreateFailed(e),
+                });
                 CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
             });
         }
@@ -1154,15 +1155,23 @@ fn chrome_msg(
             }
         }
         "setcolor" => {
-            let name = str_of("name");
+            // icon re-stamping is disk-heavy: run off the UI thread (same
+            // freeze class the create flow had) and report back via events
+            let name = str_of("name").to_string();
             let color = v.get("color").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
-            match jbl::set_instance_color(app, name, color, &icon_swapper) {
-                Ok(()) => {
-                    reload_launcher(app, w);
-                    toast(&w.chrome, &format!("\u{1F3A8} New look for \u{201c}{}\u{201d}", name), true);
-                }
-                Err(e) => toast(&w.chrome, &e, false),
-            }
+            let proxy_bg = proxy.clone();
+            let app2 = app.clone();
+            std::thread::spawn(move || {
+                let _ = proxy_bg.send_event(match jbl::set_instance_color(
+                    &app2,
+                    &name,
+                    color,
+                    &icon_swapper,
+                ) {
+                    Ok(()) => UserEvent::CreateDone(name.clone(), color),
+                    Err(e) => UserEvent::CreateFailed(e),
+                });
+            });
         }
 
         // ---- VPN ----

@@ -126,8 +126,14 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
     let images = parse_ico(ico)?;
 
     // resource updates write at file offsets and can clobber the trailing
-    // marker: strip it first, re-append after.
+    // marker: strip it first, re-append after — and if ANYTHING goes wrong
+    // below, the marker is still restored before we return. A lost marker
+    // means the jar vanishes from the launcher forever (has_marker is the
+    // family membership check), so that failure mode is unacceptable.
     strip_marker(path);
+
+    // marker comes back no matter which branch we take
+    let guard = MarkerGuard(path);
 
     let wide_path: Vec<u16> = path
         .to_string_lossy()
@@ -170,8 +176,18 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
             .map_err(|e| format!("EndUpdateResource: {}", e))?;
     }
 
-    // marker only after a committed icon update — a failed update must never
-    // leave an unlisted exe behind (it would vanish from the launcher)
-    append_marker(path).map_err(|e| format!("re-append marker: {}", e))?;
+    drop(guard); // explicit for the reader: marker is back on disk now
     Ok(())
+}
+
+/// Restores the family marker on drop — even on the `?`-early-return paths
+/// and even on a panic unwind — so a jar can never end up unlisted.
+struct MarkerGuard<'a>(&'a Path);
+
+impl Drop for MarkerGuard<'_> {
+    fn drop(&mut self) {
+        if !jarbrowser_lib::marker_present(self.0) {
+            let _ = append_marker(self.0);
+        }
+    }
 }

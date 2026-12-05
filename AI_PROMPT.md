@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 | 3.4.0 | Add-manually fix, Ubuntu SIGABRT fix (env workarounds + graceful exits), duptab / Ctrl+Tab / copy-user, UI polish (focus rings, hover lifts), logo + banner |
 | 3.4.1 | CI fixed (contents:write + Debian-12 container build), release profile (lto/strip/opt=s — binary 4.8MB→1.5MB), race-safe tab handling, clippy-clean |
 | 3.5.0 | **Built-in VPN**: WireGuard (boringtun+smoltcp), Trojan/VLESS over TLS (rustls), SOCKS5; local SOCKS5 inbound routes every tab's webview; VPN tab with ping/speed/uptime/traffic stats; launcher/newtab/chrome buttons (Ctrl+P); 3 E2E tests |
+| 3.9.2 | **The vanishing-jar fix**: proxy-clone into worker threads (abort crash), MarkerGuard (never lose jar visibility), pick_shelf_color (distinct colors), self-recolor, bg-thread setcolor, launcher-art ICOs |
 | 3.9.1 | **The bug hunt**: background-thread create + dedup (no more triple jars), shelf-signature focus guard (no more eaten clicks), middle-click/Esc/Enter niceties |
 | 3.9.0 | **The polish release**: browser chrome dark redesign + real SVG toolbar icons; VPN as bottom dock (no tab); hard-exit kills ghost WebView processes; new 3D jar icons; README contact + dock story |
 | 3.8.0 | **The marketing release**: README quadrilingual (EN/FA/ZH/RU) with per-language logos + hero banner; 60-second tour with real screenshots; Zenodo paper linked as the project's philosophy; vibe-code invitation; release-notes "feel-good" rule added here |
@@ -148,6 +149,18 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v3.9.2
+
+- **`current_proxy()` is thread_local** — it ONLY exists on the event-loop
+  thread. Any worker thread must receive a **cloned** `EventLoopProxy`
+  as a captured variable. (3.9.1's create thread called it, panicked,
+  `panic=abort` killed the app right after sealing the jar.)
+- **The family marker is sacred**: `swap_icon` strips it mid-update; a
+  `MarkerGuard` must restore it on every exit path. An exe without the
+  marker is invisible to `list_instances` — the "jar vanished" bug.
+- New-jar colors come from `pick_shelf_color` (unused palette entries
+  first) — never bare `random_color()`, which repeats on fresh threads.
 
 ## New invariants since v3.9.1
 

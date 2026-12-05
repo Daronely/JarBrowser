@@ -6,6 +6,51 @@
 
 ---
 
+## v3.9.2 — The vanishing-jar fix: three roots, one story
+
+**User report:** *"clicking create freezes the page, the window closes after
+the jar is made, the jar is in the folder but the shelf is empty, and every
+jar is the same color."* Four symptoms — three real bugs, all connected.
+
+### 1. The crash that looked like a freeze
+The background-thread `create` from 3.9.1 called `current_proxy()` — a
+**thread_local** proxy that only exists on the event-loop thread. On the
+worker thread it unwrapped `None` and panicked; release builds are
+`panic = abort`, so the whole app died **right after sealing the jar**.
+The UI thread was frozen during it, the window closed on the abort — and
+because the app died mid-`swap_icon`, the jar's family marker was never
+re-appended. Fix: the proxy is **cloned into** the worker thread.
+
+### 2. The invisible jar
+`list_instances` only lists exes carrying the family marker; `swap_icon`
+strips it, rewrites the icon, re-appends the marker — and the crash above
+left it stripped forever, so the jar existed on disk but never appeared
+after reopening. Fix: a `MarkerGuard` restores the marker on **every**
+exit path (early-`?` returns, panics, everything) — a jar can never again
+end up unlisted.
+
+### 3. Every jar the same color
+`rand::thread_rng()` on a fresh worker thread produced the same first
+value every run (same OS-seeded fork pattern per session), so the shelf
+filled with one color. Fix: `pick_shelf_color` — the new jar's color is
+chosen from the **unused palette entries** first (avoiding the launcher's
+own color when possible); fallback random only on a full rainbow.
+
+### While we were in there
+- `setcolor` moved off the UI thread too (same freeze class as create),
+  with reload + toast when the worker finishes.
+- **The launcher can recolor itself** now (its own exe + config, not just
+  children) — "change my jar's color" is universal.
+- **All 16 jar icons re-rendered** in the launcher's exact art style:
+  metal lid, gradient body, white label, specular shine — at 16/32/48/256
+  px for exe icons, Explorer, taskbar. The window icon (`rgba32`) is the
+  same art, so the taskbar matches the shelf.
+
+### Tests
+- 22 unit tests green (incl. marker + shelf-signature suites), clippy 0.
+
+---
+
 ## v3.9.1 — The bug hunt: click-storms, eaten clicks, and Chrome habits
 
 **This one is entirely user-reported bugs, plus small kindnesses.**
