@@ -120,9 +120,6 @@ struct Win {
     /// the omnibox query the latest in-flight suggestion request carries
     /// (stale network replies are dropped against it)
     suggest_q: String,
-    /// the SOCKS5 endpoint the current tab webviews were built with (None =
-    /// direct). VpnChanged only rebuilds tabs when this actually changes.
-    tabs_proxy: Option<(String, String)>,
     /// last tab-list payload pushed to the chrome strip (skip identical
     /// re-renders: rebuilding the strip mid-click eats the click)
     tabs_sent: String,
@@ -301,12 +298,14 @@ impl Win {
                 }
             });
 
-        // route this tab through the tunnel when the VPN is up
-        let socks = VPN_SOCKS.with(|c| c.borrow().clone());
-        let b = if let Some((host, port)) = socks.clone() {
-            b.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint { host, port }))
-        } else {
-            b
+        // route this tab through the local proxy. The endpoint is CONSTANT for
+        // the life of the process (the local SOCKS5 listener switches between
+        // "direct" and "through the tunnel" internally), so every webview in
+        // the process is created with byte-identical WebView2 environment
+        // options — which is what keeps tab creation working after a connect.
+        let b = match proxy_config() {
+            Some(p) => b.with_proxy_config(p),
+            None => b,
         };
 
         let tab_url = url.clone().unwrap_or_default();
@@ -337,7 +336,6 @@ impl Win {
         };
         let hwnd: u64 = wv.id().parse().unwrap_or(0);
         slot.store(hwnd, Ordering::SeqCst);
-        self.tabs_proxy = socks;
         self.tabs.push(Tab { wv, url: tab_url, title });
         self.active = self.tabs.len() - 1;
         self.show_active();
@@ -361,6 +359,11 @@ impl Win {
             })
             // the dock never navigates to the web
             .with_navigation_handler(|uri| !uri.starts_with("http"));
+        // same proxy options as every other webview (see LOCAL_PROXY)
+        let b = match proxy_config() {
+            Some(pc) => b.with_proxy_config(pc),
+            None => b,
+        };
         match b.build_as_child(&self.window) {
             Ok(wv) => {
                 // the dock owns focus on open: its first click must land
@@ -512,15 +515,36 @@ fn current_proxy() -> EventLoopProxy<UserEvent> {
 }
 
 thread_local! {
-    /// SOCKS5 endpoint of a live tunnel, set by the event loop before tabs
-    /// are (re)created. wry's builder is not clonable through closures we
-    /// can't reach, so this is the least-invasive channel.
-    static VPN_SOCKS: std::cell::RefCell<Option<(String, String)>> =
+    /// The ONE local proxy endpoint every webview is built with. Set once in
+    /// main(), before the first webview exists, and NEVER changed: WebView2
+    /// refuses a second environment for the same user-data folder with
+    /// different browser arguments, so a tab created with `--proxy-server`
+    /// while its siblings were created without it fails to build at all (the
+    /// "VPN on → white page, new tabs never open" bug).
+    static LOCAL_PROXY: std::cell::RefCell<Option<(String, String, bool)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-fn set_vpn_socks(ep: Option<(String, String)>) {
-    VPN_SOCKS.with(|c| *c.borrow_mut() = ep);
+/// `socks` selects the SOCKS5 front-end (Windows / Chromium) over the HTTP
+/// front-end (Linux / WebKitGTK, which cancels every load when handed a
+/// `socks5://` proxy URI).
+fn set_local_proxy(ep: Option<(String, String, bool)>) {
+    LOCAL_PROXY.with(|c| *c.borrow_mut() = ep);
+}
+
+/// The proxy configuration every webview must be built with (identical for
+/// the launcher, the chrome strip, every tab and the VPN dock).
+fn proxy_config() -> Option<ProxyConfig> {
+    LOCAL_PROXY.with(|c| {
+        c.borrow().clone().map(|(host, port, socks)| {
+            let endpoint = ProxyEndpoint { host, port };
+            if socks {
+                ProxyConfig::Socks5(endpoint)
+            } else {
+                ProxyConfig::Http(endpoint)
+            }
+        })
+    })
 }
 
 thread_local! {
@@ -704,6 +728,45 @@ fn main() {
         *c.borrow_mut() = Some((vpn.clone(), vpn_rt.clone()));
     });
 
+    // ---- the ONE local SOCKS5 proxy every webview is pointed at ----
+    // Bound BEFORE the first webview exists: its port is baked into every
+    // WebView2 environment, and those must all be created with identical
+    // options (see LOCAL_PROXY). While no tunnel is up it simply dials direct,
+    // so browsing works exactly as before; connecting the VPN only flips the
+    // route inside it — no page ever reloads and no tab can fail to build.
+    //
+    // JARB_NO_PROXY=1 is the escape hatch: no local proxy at all (and therefore
+    // no VPN), for anyone whose network stack dislikes a local SOCKS5 hop.
+    let no_proxy = std::env::var_os("JARB_NO_PROXY").is_some();
+    match if no_proxy {
+        Err("JARB_NO_PROXY is set".to_string())
+    } else {
+        vpn.start_local_proxy(vpn_rt.handle())
+    } {
+        Ok((socks_port, http_port)) => {
+            // Windows/Chromium gets the SOCKS5 front-end (hostnames are
+            // resolved by the proxy — no DNS leak). WebKitGTK CANCELS every
+            // page load when handed a socks5:// proxy URI, so Linux gets the
+            // HTTP front-end instead; both speak to the same route.
+            let socks = cfg!(windows);
+            let port = if socks { socks_port } else { http_port };
+            set_local_proxy(Some(("127.0.0.1".to_string(), port.to_string(), socks)));
+            app.log(&format!(
+                "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use {})",
+                socks_port,
+                http_port,
+                if socks { "socks5" } else { "http" }
+            ));
+        }
+        Err(e) => {
+            // no proxy at all: every webview is still created with identical
+            // (empty) options, so the browser works — just without the VPN
+            eprintln!("[jarbrowser] {}", e);
+            app.log(&e);
+            set_local_proxy(None);
+        }
+    }
+
     let mut ctx = WebContext::new(Some(app.wv2.clone()));
     let mut wins: HashMap<WindowId, Win> = HashMap::new();
 
@@ -728,19 +791,21 @@ fn main() {
     if app.is_launcher {
         open_launcher(&event_loop, &mut ctx, &proxy, &app, &mut wins);
     } else {
-        open_browser(&event_loop, &mut ctx, &proxy, &app, &mut wins, None);
+        // `MyJar.exe https://example.com` opens that page in the first tab —
+        // the launcher uses it for "open link in this jar", and it makes a jar
+        // usable as a default browser from any app.
+        let start = std::env::args()
+            .skip(1)
+            .find(|a| !a.starts_with('-'))
+            .map(|a| match jbl::classify_input(&a) {
+                jbl::Target::Url(u) => u,
+                jbl::Target::Search(q) => jbl::search_url(&app.engine(), &q),
+            });
+        open_browser(&event_loop, &mut ctx, &proxy, &app, &mut wins, start);
     }
 
     event_loop.run(move |event, _el, control_flow| {
         *control_flow = ControlFlow::Wait;
-
-        // reflect current VPN state into tab creation (proxy attach point)
-        set_vpn_socks(
-            current_vpn_proxy(&vpn).map(|p| match p {
-                ProxyConfig::Socks5(e) => (e.host, e.port),
-                _ => unreachable!(),
-            }),
-        );
 
         // deferred tab creation (needs &mut WebContext)
         let reqs: Vec<(WindowId, Option<String>)> = {
@@ -1034,10 +1099,10 @@ fn main() {
                 vpn_tick(&vpn, &mut wins);
             }
             Event::UserEvent(UserEvent::VpnChanged) => {
-                // rebuild every browser window's tabs so they pick up (or drop)
-                // the proxy; internal pages stay as-is. The dock survives and
-                // re-renders in place (it shows the state transition itself).
-                rebuild_all_tabs(&vpn, &mut ctx, &app, &mut wins);
+                // The route switched INSIDE the local proxy, so no webview has
+                // to be rebuilt: every page keeps its scroll position, forms
+                // and video state (and tab creation can never fail here).
+                // Only the UI surfaces re-render in place.
                 for w in wins.values_mut() {
                     if let Some(d) = &w.vpn_dock {
                         let _ = d.load_html(&jbl::vpn_page::vpn_page(&app, &vpn));
@@ -1143,7 +1208,7 @@ fn open_launcher(
     let wid = window.id();
     let scale = window.scale_factor();
     let p = proxy.clone();
-    let view = WebViewBuilder::new_with_web_context(ctx)
+    let b = WebViewBuilder::new_with_web_context(ctx)
         .with_html(ui::launcher_page(app))
         .with_initialization_script(ui::user_js())
         .with_ipc_handler(move |req: Request<String>| {
@@ -1151,7 +1216,14 @@ fn open_launcher(
         })
         // launcher only shows its own page; block remote navigations
         .with_navigation_handler(|uri| !uri.starts_with("http"))
-        .with_clipboard(true)
+        .with_clipboard(true);
+    // identical proxy options to every other webview: a webview built with a
+    // different `--proxy-server` cannot share the user-data folder
+    let b = match proxy_config() {
+        Some(pc) => b.with_proxy_config(pc),
+        None => b,
+    };
+    let view = b
         .build(&window)
         .unwrap_or_else(|e| webview_fatal("launcher", &e));
 
@@ -1172,7 +1244,6 @@ fn open_launcher(
             // "change" and reload the page mid-click
             shelf_sig: jbl::shelf_signature(app),
             suggest_q: String::new(),
-            tabs_proxy: None,
             tabs_sent: String::new(),
         },
     );
@@ -1203,7 +1274,7 @@ fn open_browser(
     let scale = window.scale_factor();
     let p = proxy.clone();
 
-    let chrome = WebViewBuilder::new_with_web_context(ctx)
+    let b = WebViewBuilder::new_with_web_context(ctx)
         .with_bounds(Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
             size: LogicalSize::new(1220.0, CHROME_H).into(),
@@ -1214,7 +1285,13 @@ fn open_browser(
             let _ = p.send_event(UserEvent::ChromeMsg(wid, req.body().to_string()));
         })
         // chrome never navigates to the web; internal load_html must pass
-        .with_navigation_handler(|uri| !uri.starts_with("http"))
+        .with_navigation_handler(|uri| !uri.starts_with("http"));
+    // identical proxy options to every tab webview (see LOCAL_PROXY)
+    let b = match proxy_config() {
+        Some(pc) => b.with_proxy_config(pc),
+        None => b,
+    };
+    let chrome = b
         .build_as_child(&window)
         .unwrap_or_else(|e| webview_fatal("browser chrome", &e));
 
@@ -1231,7 +1308,6 @@ fn open_browser(
         pending_dock: None,
         shelf_sig: jbl::shelf_signature(app),
         suggest_q: String::new(),
-        tabs_proxy: None,
         tabs_sent: String::new(),
     };
     w.new_tab(ctx, app, start_url);
@@ -1560,17 +1636,17 @@ fn chrome_msg(
                 return;
             }
             // the fetch runs on the VPN runtime (background); replies via
-            // SubImported so the UI never blocks on the network
-            let socks = current_vpn_proxy(vpn).map(|p| match p {
-                ProxyConfig::Socks5(e) => e.port.parse::<u16>().unwrap_or(0),
-                _ => 0,
-            });
+            // SubImported so the UI never blocks on the network. It always goes
+            // through the local proxy: that is "through the tunnel" while a
+            // VPN is up and a plain direct dial otherwise — the same route the
+            // browser itself takes, so a region-blocked panel imports.
+            let socks = vpn.local_port();
             let proxy_bg = proxy.clone();
             let url2 = url.clone();
             vpn_rt.spawn(async move {
                 let res = match socks {
-                    Some(p) if p != 0 => jbl::vpn::httpget::http_get_via_socks(&url2, p).await,
-                    _ => jbl::vpn::httpget::http_get(&url2).await,
+                    Some(p) => jbl::vpn::httpget::http_get_via_socks(&url2, p).await,
+                    None => jbl::vpn::httpget::http_get(&url2).await,
                 };
                 let _ = proxy_bg.send_event(UserEvent::SubImported(wid, url2, res));
             });
@@ -1612,10 +1688,7 @@ fn chrome_msg(
             // when one is up (it is often the only way to reach it)
             let engine = app.engine();
             let q2 = q.clone();
-            let socks = current_vpn_proxy(vpn).map(|p| match p {
-                ProxyConfig::Socks5(e) => e.port.parse::<u16>().unwrap_or(0),
-                _ => 0,
-            });
+            let socks = vpn.local_port();
             let proxy_bg = proxy.clone();
             vpn_rt.spawn(async move {
                 let url = match engine_suggest_url(&engine, &q2) {
@@ -1623,8 +1696,8 @@ fn chrome_msg(
                     None => return,
                 };
                 let body = match socks {
-                    Some(p) if p != 0 => jbl::vpn::httpget::http_get_via_socks(&url, p).await,
-                    _ => jbl::vpn::httpget::http_get(&url).await,
+                    Some(p) => jbl::vpn::httpget::http_get_via_socks(&url, p).await,
+                    None => jbl::vpn::httpget::http_get(&url).await,
                 };
                 if let Ok(body) = body {
                     let net = parse_suggest_json(&body);
@@ -2008,22 +2081,6 @@ fn chrome_msg(
 
 // ---------------------------------------------------------------- vpn glue
 
-/// Current SOCKS5 proxy endpoint webviews should use: Some when connected.
-fn current_vpn_proxy(vpn: &Arc<jbl::vpn::VpnService>) -> Option<ProxyConfig> {
-    let h = vpn.current()?;
-    if h.status().state != "connected" {
-        return None;
-    }
-    let port = h.socks_port();
-    if port == 0 {
-        return None;
-    }
-    Some(ProxyConfig::Socks5(ProxyEndpoint {
-        host: "127.0.0.1".into(),
-        port: port.to_string(),
-    }))
-}
-
 /// Push a fresh status payload into every open VPN surface: the launcher's
 /// section, and every browser window's VPN dock.
 fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) {
@@ -2039,71 +2096,6 @@ fn vpn_tick(vpn: &Arc<jbl::vpn::VpnService>, wins: &mut HashMap<WindowId, Win>) 
         }
         if let Some(d) = &w.vpn_dock {
             eval(d, &push);
-        }
-    }
-}
-
-/// Rebuild every browser tab so new webviews carry (or drop) the proxy.
-/// Old tabs are closed and reopened at their current URL; internal pages
-/// (New Tab / Passwords / Settings / Site Data) are re-rendered by title —
-/// they have no URL to reopen. The active tab and the VPN dock survive.
-fn rebuild_all_tabs(
-    vpn: &Arc<jbl::vpn::VpnService>,
-    ctx: &mut WebContext,
-    app: &jbl::App,
-    wins: &mut HashMap<WindowId, Win>,
-) {
-    let want = current_vpn_proxy(vpn).map(|p| match p {
-        ProxyConfig::Socks5(e) => (e.host, e.port),
-        _ => unreachable!(),
-    });
-    for w in wins.values_mut() {
-        if w.is_launcher {
-            continue;
-        }
-        if w.tabs_proxy == want {
-            // the tabs already route exactly like the tunnel wants (a
-            // duplicate VpnChanged, or a state change that never touched the
-            // proxy) — rebuilding here would reload every page for nothing
-            continue;
-        }
-        // snapshot what each tab WAS (url + title identify internal pages)
-        let snap: Vec<(String, String)> = w
-            .tabs
-            .iter()
-            .map(|t| (t.url.clone(), t.title.clone()))
-            .collect();
-        let old_active = w.active;
-        w.tabs.clear();
-        w.active = 0;
-        for (url, title) in snap {
-            if !url.is_empty() {
-                w.new_tab(ctx, app, Some(url));
-                continue;
-            }
-            w.new_tab(ctx, app, None);
-            // internal page: restore it by title instead of leaving New Tab
-            let page = match title.as_str() {
-                "Passwords" => Some(ui::vault_page(app)),
-                "Settings" => Some(ui::settings_page(app)),
-                "Site Data" => {
-                    let cookies = collect_cookies(w);
-                    Some(ui::sitedata_page(app, &cookies))
-                }
-                "History" => Some(ui::history_page(app)),
-                _ => None,
-            };
-            if let Some(html) = page {
-                w.render_internal(app, html, &title);
-            }
-        }
-        if !w.tabs.is_empty() {
-            w.active = old_active.min(w.tabs.len() - 1);
-            w.show_active();
-        }
-        // keep the dock where it was (state already re-rendered by caller)
-        if let Some(d) = &w.vpn_dock {
-            let _ = d.set_visible(true);
         }
     }
 }

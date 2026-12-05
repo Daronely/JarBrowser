@@ -2,7 +2,7 @@
 //! and throughput so the UI has something honest to show.
 
 use crate::vpn::config::{parse_config, Config};
-use crate::vpn::inbound::Inbound;
+use crate::vpn::inbound::{Inbound, Route};
 use crate::vpn::stats::now_ms;
 use crate::vpn::{Stats, VpnStatus};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -48,7 +48,7 @@ impl TunnelHandle {
         }
     }
 
-    /// the socks5 endpoint the webviews should use (empty when off)
+    /// the socks5 endpoint the webviews should use (0 = no local proxy)
     pub fn socks_port(&self) -> u16 {
         *self.inbound_port.lock().unwrap()
     }
@@ -69,6 +69,10 @@ pub struct VpnService {
     saved: Mutex<Vec<(String, String)>>,
     /// vpn.json path in the app's data dir (configs persist across restarts)
     store: Mutex<Option<std::path::PathBuf>>,
+    /// the ONE local SOCKS5 listener every webview is pointed at. It lives for
+    /// the whole process: the route (direct / tunnel) is switched inside it,
+    /// so connecting or disconnecting never has to touch a webview.
+    local: Mutex<Option<Arc<Inbound>>>,
 }
 
 impl VpnService {
@@ -77,6 +81,7 @@ impl VpnService {
             handle: Mutex::new(None),
             saved: Mutex::new(Vec::new()),
             store: Mutex::new(None),
+            local: Mutex::new(None),
         }
     }
 
@@ -90,6 +95,53 @@ impl VpnService {
                 *self.saved.lock().unwrap() = list;
             }
         }
+    }
+
+    /// Bind the local SOCKS5 listener (once, at startup — BEFORE the first
+    /// webview exists, because the proxy endpoint is baked into every
+    /// WebView2 environment). Returns the port.
+    ///
+    /// A handful of fixed ports are tried so a stale process cannot make the
+    /// whole browser unusable; if none binds, the app runs without a proxy
+    /// (direct) and the VPN stays unavailable — reported in the UI.
+    pub fn start_local_proxy(&self, rt: &tokio::runtime::Handle) -> Result<(u16, u16), String> {
+        // `start` only awaits the binds; its accept loops are spawned on `rt`.
+        // Drive that one await on a throwaway current-thread runtime (main()
+        // is not inside a runtime).
+        let driver = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("local proxy runtime: {}", e))?;
+        let mut last = String::new();
+        // a few fixed ports so a stale process cannot make the browser
+        // unusable; 0 (ephemeral) is the last resort
+        let socks = [43137u16, 43138, 43139, 43140, 43141, 0];
+        let http = [43147u16, 43148, 43149, 43150, 43151, 0];
+        for (sp, hp) in socks.into_iter().zip(http) {
+            match driver.block_on(Inbound::start(rt, sp, hp)) {
+                Ok(inbound) => {
+                    let ports = (inbound.port, inbound.http_port);
+                    *self.local.lock().unwrap() = Some(Arc::new(inbound));
+                    return Ok(ports);
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(format!("local proxy: {}", last))
+    }
+
+    /// The local SOCKS5 port (Windows / Chromium).
+    pub fn local_port(&self) -> Option<u16> {
+        self.local.lock().unwrap().as_ref().map(|i| i.port)
+    }
+
+    /// The local HTTP-proxy port (Linux / WebKitGTK).
+    pub fn local_http_port(&self) -> Option<u16> {
+        self.local.lock().unwrap().as_ref().map(|i| i.http_port)
+    }
+
+    fn local(&self) -> Option<Arc<Inbound>> {
+        self.local.lock().unwrap().clone()
     }
 
     fn persist(&self) {
@@ -190,10 +242,15 @@ impl VpnService {
         (imported, skipped)
     }
 
-    /// Connect: parse, start inbound, probe, flip state. Runs the heavy work
-    /// on a background thread so the UI call returns immediately.
+    /// Connect: parse, flip the local proxy's route to this config, probe
+    /// through it, flip state. Runs the heavy work on a background thread so
+    /// the UI call returns immediately. No webview is touched: the browser
+    /// keeps every page, scroll position and form exactly as it was.
     pub fn connect(&self, raw: &str, rt: tokio::runtime::Handle) -> Result<(), String> {
         let cfg = parse_config(raw)?;
+        let inbound = self
+            .local()
+            .ok_or_else(|| "the local proxy is not running — restart JarBrowser".to_string())?;
         // stop any previous tunnel
         if let Some(h) = self.current() {
             h.stop();
@@ -203,11 +260,11 @@ impl VpnService {
             name: Arc::new(Mutex::new(cfg.name.clone())),
             kind: Arc::new(Mutex::new(cfg.kind_str().to_string())),
             key: Arc::new(Mutex::new(Self::config_key(&cfg))),
-            // ONE counter block, shared with the inbound (a second, private
-            // Stats made every number the UI showed stay at zero forever)
+            // ONE counter block, shared with the inbound route (a second,
+            // private `Stats` made every number the UI showed stay at zero)
             stats: Arc::new(Stats::default()),
             error: Arc::new(Mutex::new(String::new())),
-            inbound_port: Arc::new(Mutex::new(0u16)),
+            inbound_port: Arc::new(Mutex::new(inbound.port)),
             shutdown: Arc::new(AtomicBool::new(false)),
         });
         *self.handle.lock().unwrap() = Some(handle.clone());
@@ -215,97 +272,60 @@ impl VpnService {
         // persist for next time
         let _ = self.save_config(raw);
 
-        // background: bind inbound + probe + keep stats fresh
+        // from this instant every NEW browser connection goes through the
+        // tunnel; connections already open keep their own route
+        let cfg = Arc::new(cfg);
+        inbound.set_route(Route::Tunnel { cfg: cfg.clone(), stats: handle.stats.clone() });
+
+        // background: probe + keep the stats fresh. Runs on the VPN runtime
+        // (no extra thread, no second runtime — the old code spawned a thread
+        // AND built a current-thread runtime per connect).
         let h2 = handle.clone();
-        let h3 = handle.clone();
-        std::thread::Builder::new()
-            .name("jarb-vpn".into())
-            .spawn(move || {
-                let inner = move || -> Result<(), String> {
-                    // mini runtime for inbound + probes
-                    let local = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    local.block_on(async move {
-                        let inbound = Inbound::start(cfg.clone(), &rt, h2.stats.clone()).await?;
-                        *h2.inbound_port.lock().unwrap() = inbound.port;
-                        let stats = inbound.stats();
-
-                        // probe THROUGH the real inbound (same port the webviews
-                        // will use) — one roundtrip proves the whole chain:
-                        // socks5 handshake + outbound dial + server reply.
-                        match probe(inbound.port, &cfg).await {
-                            Some(ping) => {
-                                stats.ping_ms.store(ping, Ordering::Relaxed);
-                                stats.since_ms.store(now_ms(), Ordering::Relaxed);
-                                h2.state.store(S_CONNECTED, Ordering::Relaxed);
-                            }
-                            None => {
-                                h2.state.store(S_ERROR, Ordering::Relaxed);
-                                *h2.error.lock().unwrap() =
-                                    "the tunnel came up but no test target was reachable through it — check the server, your routing, or AllowedIPs".into();
-                                // tear the inbound down too — setting the
-                                // HANDLE's shutdown flag does nothing to the
-                                // listener's own flag, so a failed connect used
-                                // to leave it (and its port) alive forever
-                                inbound.stop();
-                                h2.shutdown.store(true, Ordering::Relaxed);
-                                return Err("probe failed".into());
-                            }
-                        }
-
-                        // stats refresher + shutdown watcher
-                        let sd = h2.shutdown.clone();
-                        let st2 = stats.clone();
-                        tokio::spawn(async move {
-                            let mut last_rx = 0u64;
-                            let mut last_tx = 0u64;
-                            loop {
-                                tokio::time::sleep(Duration::from_millis(1000)).await;
-                                if sd.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let rx = st2.rx.load(Ordering::Relaxed);
-                                let tx = st2.tx.load(Ordering::Relaxed);
-                                // saturating: a counter reset (reconnect) must
-                                // not underflow into a u64 wrap-around
-                                st2.speed.store(
-                                    rx.saturating_sub(last_rx) + tx.saturating_sub(last_tx),
-                                    Ordering::Relaxed,
-                                );
-                                last_rx = rx;
-                                last_tx = tx;
-                            }
-                        });
-
-                        // wait for shutdown, then stop the listener and let
-                        // this thread (and its runtime) actually exit — the old
-                        // `pending()` parked it for the life of the process, so
-                        // every connect leaked a thread
-                        let sd = h2.shutdown.clone();
-                        loop {
-                            if sd.load(Ordering::Relaxed) {
-                                inbound.stop();
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(200)).await;
-                        }
-                        Ok(())
-                    })
-                };
-                if let Err(e) = inner() {
-                    eprintln!("[jarbrowser] vpn: {}", e);
-                    // never leave the UI stuck on "Connecting…" with no reason:
-                    // every failure path (bind, runtime, dial) lands here
-                    h3.state.store(S_ERROR, Ordering::Relaxed);
-                    let mut err = h3.error.lock().unwrap();
-                    if err.is_empty() {
-                        *err = e;
-                    }
+        let inbound2 = inbound.clone();
+        rt.spawn(async move {
+            let stats = h2.stats.clone();
+            // probe THROUGH the real local proxy (the same port the webviews
+            // use) — one roundtrip proves the whole chain: socks5 handshake +
+            // outbound dial + server reply.
+            match probe(inbound2.port, &cfg).await {
+                Some(ping) => {
+                    stats.ping_ms.store(ping, Ordering::Relaxed);
+                    stats.since_ms.store(now_ms(), Ordering::Relaxed);
+                    h2.state.store(S_CONNECTED, Ordering::Relaxed);
                 }
-            })
-            .map_err(|e| format!("spawn: {}", e))?;
+                None => {
+                    eprintln!("[jarbrowser] vpn: probe failed");
+                    h2.state.store(S_ERROR, Ordering::Relaxed);
+                    *h2.error.lock().unwrap() =
+                        "the tunnel came up but no test target was reachable through it — check the server, your routing, or AllowedIPs".into();
+                    // fall back to a direct route so the browser keeps
+                    // working; the listener itself stays up
+                    inbound2.set_direct();
+                    h2.shutdown.store(true, Ordering::Relaxed);
+                    return;
+                }
+            }
+
+            // 1 Hz stats refresher; exits with the tunnel
+            let mut last_rx = 0u64;
+            let mut last_tx = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                if h2.shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                let rx = stats.rx.load(Ordering::Relaxed);
+                let tx = stats.tx.load(Ordering::Relaxed);
+                // saturating: a counter reset (reconnect) must not underflow
+                // into a u64 wrap-around
+                stats.speed.store(
+                    rx.saturating_sub(last_rx) + tx.saturating_sub(last_tx),
+                    Ordering::Relaxed,
+                );
+                last_rx = rx;
+                last_tx = tx;
+            }
+        });
         Ok(())
     }
 
@@ -314,6 +334,11 @@ impl VpnService {
             h.stop();
         }
         *self.handle.lock().unwrap() = None;
+        // new connections go straight out again; the listener stays bound so
+        // no webview ever has to be rebuilt
+        if let Some(i) = self.local() {
+            i.set_direct();
+        }
     }
 }
 
