@@ -656,10 +656,15 @@ general bug hunt):
    favicons, the key mapping, the theme and the glass). Both need
    `PW_CHROME=/path/to/chrome` when the bundled Chromium is missing, and the
    launch flags `--headless=new --no-sandbox --disable-gpu`.
-6. **Windows code could not be executed here** (only cross-checked): the
-   GDI work-area snippet was compiled for `x86_64-pc-windows-gnu` in a
-   scratch crate, and every tao call used is verified in tao's source. If CI
-   is red on Windows, start with `work_area()` and `set_undecorated_shadow`.
+6. **Windows was cross-verified for real** on this machine:
+   `cargo clippy --target x86_64-pc-windows-gnu --all-targets` is clean and
+   `cargo build --release --target x86_64-pc-windows-gnu` links a working
+   3.6 MB `jarbrowser.exe` (FileVersion 4.9.119.0, launcher icon in `.rsrc`).
+   What is NOT covered by that: MSVC-specific behaviour and anything that
+   needs a real Windows desktop (hit-testing of the resize gutter, the
+   work-area maximize). If CI is red on Windows, start with `work_area()`
+   and `set_undecorated_shadow`; if a user reports "I can't resize the
+   window", check the gutter and `WM_NCHITTEST` first.
 
 **What the next AI should look at first:**
 
