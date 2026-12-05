@@ -1094,8 +1094,11 @@ mod tests {
         set_instance_color(&app, "Rename9", 7, &swapper).unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(app.color_for("Rename9"), 7);
-        // launcher cannot be recolored here
-        assert!(set_instance_color(&app, "JarBrowser", 3, &swapper).is_err());
+        // the launcher CAN recolor itself now (own exe + config)
+        set_instance_color(&app, "JarBrowser", 3, &swapper).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // unknown names are still rejected
+        assert!(set_instance_color(&app, "NoSuchJar", 3, &swapper).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }
