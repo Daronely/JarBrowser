@@ -13,7 +13,7 @@ fn main() {
         };
         if usable {
             let mut res = winresource::WindowsResource::new();
-            res.set_icon("assets/icons/jar_default.ico");
+            res.set_icon("assets/icons/launcher.ico");
             // Pin the resource language to en-US: rc.exe otherwise stamps the
             // icon with the BUILD HOST's LANGID, and swap_icon (which writes
             // 0x0409) then ADDED a second group icon instead of replacing the

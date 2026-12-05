@@ -80,6 +80,17 @@ mod win_icon;
 /// Height of the chrome (tab strip + toolbar) strip, logical px.
 const CHROME_H: f64 = 96.0;
 
+/// The window is frameless (its own caption buttons live in the chrome
+/// strip), so a thin strip of the PARENT window is left free around the
+/// webviews: that is where the OS hit-test can start a resize drag on every
+/// edge and corner (a child webview swallows the mouse, so the parent would
+/// never see it). Collapsed to 0 while maximized.
+const GUTTER: f64 = 6.0;
+
+/// The window background behind the gutters — the chrome strip's own colour,
+/// so the frame reads as part of the UI.
+const FRAME_RGB: (u8, u8, u8) = (11, 15, 22);
+
 /// True while a jar is being sealed on the background thread; further
 /// create requests bounce until it finishes (dedup, storm-proof).
 static CREATING: AtomicBool = AtomicBool::new(false);
@@ -123,6 +134,11 @@ struct Win {
     /// last tab-list payload pushed to the chrome strip (skip identical
     /// re-renders: rebuilding the strip mid-click eats the click)
     tabs_sent: String,
+    /// our own maximize state (Windows maximizes to the monitor work area
+    /// itself; the OS maximize would cover the taskbar on a frameless window)
+    maximized: bool,
+    /// outer position + inner size to restore when un-maximizing
+    restore: Option<(i32, i32, u32, u32)>,
 }
 
 impl Win {
@@ -139,12 +155,19 @@ impl Win {
             .map(|t| t.url.clone())
     }
 
-    /// content rect of tab webviews: below the chrome, above the VPN dock.
+    /// the resize gutter for this window (0 while maximized)
+    fn gutter(&self) -> f64 {
+        if self.maximized { 0.0 } else { GUTTER }
+    }
+
+    /// content rect of tab webviews: below the chrome, above the VPN dock,
+    /// inside the resize gutters.
     fn content_rect(&self, w: f64, h: f64) -> Rect {
         let dock = if self.vpn_dock.is_some() { jbl::vpn_page::DOCK_H } else { 0.0 };
+        let g = self.gutter();
         Rect {
-            position: LogicalPosition::new(0.0, CHROME_H).into(),
-            size: LogicalSize::new(w, (h - CHROME_H - dock).max(0.0)).into(),
+            position: LogicalPosition::new(g, CHROME_H).into(),
+            size: LogicalSize::new((w - 2.0 * g).max(0.0), (h - CHROME_H - dock - g).max(0.0)).into(),
         }
     }
 
@@ -200,12 +223,18 @@ impl Win {
         let w = phys.width as f64 / self.scale;
         let h = phys.height as f64 / self.scale;
         self.last_size = (w, h);
+        let g = self.gutter();
         if self.is_launcher {
-            return; // full-window webview auto-resizes (wry subclasses WM_SIZE)
+            // the launcher's page fills the window inside the gutters
+            let _ = self.chrome.set_bounds(Rect {
+                position: LogicalPosition::new(g, g).into(),
+                size: LogicalSize::new((w - 2.0 * g).max(0.0), (h - 2.0 * g).max(0.0)).into(),
+            });
+            return;
         }
         let chrome = Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(w, CHROME_H).into(),
+            position: LogicalPosition::new(g, g).into(),
+            size: LogicalSize::new((w - 2.0 * g).max(0.0), (CHROME_H - g).max(0.0)).into(),
         };
         let _ = self.chrome.set_bounds(chrome);
         let content = self.content_rect(w, h);
@@ -214,8 +243,8 @@ impl Win {
         }
         if let Some(d) = &self.vpn_dock {
             let _ = d.set_bounds(Rect {
-                position: LogicalPosition::new(0.0, (h - jbl::vpn_page::DOCK_H).max(0.0)).into(),
-                size: LogicalSize::new(w, jbl::vpn_page::DOCK_H.min(h)).into(),
+                position: LogicalPosition::new(g, (h - jbl::vpn_page::DOCK_H - g).max(0.0)).into(),
+                size: LogicalSize::new((w - 2.0 * g).max(0.0), jbl::vpn_page::DOCK_H.min(h)).into(),
             });
         }
     }
@@ -344,9 +373,10 @@ impl Win {
     /// Create (or refresh) the VPN dock webview at the bottom of the window.
     fn open_vpn_dock(&mut self, ctx: &mut WebContext, app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>) {
         let (w, h) = self.last_size;
+        let g = self.gutter();
         let rect = Rect {
-            position: LogicalPosition::new(0.0, (h - jbl::vpn_page::DOCK_H).max(0.0)).into(),
-            size: LogicalSize::new(w, jbl::vpn_page::DOCK_H.min(h)).into(),
+            position: LogicalPosition::new(g, (h - jbl::vpn_page::DOCK_H - g).max(0.0)).into(),
+            size: LogicalSize::new((w - 2.0 * g).max(0.0), jbl::vpn_page::DOCK_H.min(h)).into(),
         };
         let p = current_proxy();
         let wid = self.window.id();
@@ -493,6 +523,10 @@ enum UserEvent {
     ShelfChanged(u64),
     /// a jar's card badges (logins / sites) changed — patch them in place
     BadgesChanged(Vec<(String, usize, usize)>),
+    /// a site favicon arrived (window, host, data URI)
+    FaviconReady(WindowId, String, String),
+    /// the caption bar's Close button (the frameless window has no OS one)
+    WinClose(WindowId),
 }
 
 /// One omnibox suggestion row. `k` = "hist" (this jar's history) or "net"
@@ -584,7 +618,12 @@ fn toast(wv: &WebView, msg: &str, ok: bool) {
 }
 
 fn window_icon(app: &jbl::App) -> Option<Icon> {
-    Icon::from_rgba(ui::icon_rgba(app.color), 32, 32).ok()
+    // the launcher wears the README logo; every jar keeps its own jar colour
+    if app.is_launcher {
+        Icon::from_rgba(ui::launcher_icon_rgba(), 64, 64).ok()
+    } else {
+        Icon::from_rgba(ui::icon_rgba(app.color), 32, 32).ok()
+    }
 }
 
 fn main() {
@@ -852,7 +891,7 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::TabMeta(hwnd, title, url)) => {
-                for w in wins.values_mut() {
+                for (wid, w) in wins.iter_mut() {
                     if let Some(idx) = w.tab_index_by_hwnd(hwnd) {
                         let finished = !url.is_empty() && url != "about:blank";
                         if !title.is_empty() {
@@ -881,6 +920,22 @@ fn main() {
                             // history (Ctrl+H reads it back)
                             let title = w.tabs[idx].title.clone();
                             app.history_push(&url, &title);
+                            // …and asks for the site's real favicon (the tab
+                            // strip shows it instead of a letter tile)
+                            let host = jbl::host_of(&url);
+                            if !host.is_empty() && jbl::favicon::cached(&host).is_none() {
+                                let (vpn2, rt2) = vpn_ctx();
+                                let socks = vpn2.local_port();
+                                let proxy2 = current_proxy();
+                                let wid2 = *wid;
+                                rt2.spawn(async move {
+                                    if let Some(data) = jbl::favicon::fetch(&host, socks).await {
+                                        let _ = proxy2.send_event(UserEvent::FaviconReady(
+                                            wid2, host, data,
+                                        ));
+                                    }
+                                });
+                            }
                         }
                         break;
                     }
@@ -1095,6 +1150,14 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::FaviconReady(wid, host, data)) => {
+                if let Some(w) = wins.get_mut(&wid) {
+                    eval(
+                        &w.chrome,
+                        &format!("if(window.JarChrome)JarChrome.setFav({},{});", jstr(&host), jstr(&data)),
+                    );
+                }
+            }
             Event::UserEvent(UserEvent::VpnTick) => {
                 vpn_tick(&vpn, &mut wins);
             }
@@ -1131,7 +1194,23 @@ fn main() {
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), window_id, .. } => {
                 if let Some(w) = wins.get_mut(&window_id) {
+                    // an OS maximize (Win+Up, a snap) on a frameless Windows
+                    // window would cover the taskbar: clamp it back
+                    #[cfg(windows)]
+                    if !w.maximized && w.window.is_maximized() {
+                        if let Some((x, y, ww, hh)) = work_area(&w.window) {
+                            w.restore = w
+                                .window
+                                .outer_position()
+                                .ok()
+                                .map(|p| (p.x, p.y, w.window.inner_size().width, w.window.inner_size().height));
+                            w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+                            w.window.set_inner_size(tao::dpi::PhysicalSize::new(ww as u32, hh as u32));
+                            w.maximized = true;
+                        }
+                    }
                     w.relayout();
+                    sync_win_state(w);
                 }
             }
             Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { scale_factor, .. }, window_id, .. } => {
@@ -1142,6 +1221,12 @@ fn main() {
                 if let Some(w) = wins.get_mut(&window_id) {
                     w.scale = scale_factor;
                     w.relayout();
+                }
+            }
+            Event::UserEvent(UserEvent::WinClose(window_id)) => {
+                wins.remove(&window_id);
+                if wins.is_empty() {
+                    std::process::exit(103);
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => {
@@ -1195,6 +1280,13 @@ fn open_launcher(
         .with_inner_size(LogicalSize::new(1080.0, 720.0))
         .with_min_inner_size(LogicalSize::new(560.0, 420.0))
         .with_window_icon(window_icon(app))
+        .with_decorations(false)
+        .with_background_color((
+            FRAME_RGB.0,
+            FRAME_RGB.1,
+            FRAME_RGB.2,
+            255,
+        ))
         .build(el)
         .unwrap_or_else(|e| {
             // a release Windows build has no console: eprintln! here meant a
@@ -1208,7 +1300,16 @@ fn open_launcher(
     let wid = window.id();
     let scale = window.scale_factor();
     let p = proxy.clone();
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        window.set_undecorated_shadow(false);
+    }
     let b = WebViewBuilder::new_with_web_context(ctx)
+        .with_bounds(Rect {
+            position: LogicalPosition::new(GUTTER, GUTTER).into(),
+            size: LogicalSize::new(1080.0 - 2.0 * GUTTER, 720.0 - 2.0 * GUTTER).into(),
+        })
         .with_html(ui::launcher_page(app))
         .with_initialization_script(ui::user_js())
         .with_ipc_handler(move |req: Request<String>| {
@@ -1224,7 +1325,7 @@ fn open_launcher(
         None => b,
     };
     let view = b
-        .build(&window)
+        .build_as_child(&window)
         .unwrap_or_else(|e| webview_fatal("launcher", &e));
 
     wins.insert(
@@ -1245,6 +1346,8 @@ fn open_launcher(
             shelf_sig: jbl::shelf_signature(app),
             suggest_q: String::new(),
             tabs_sent: String::new(),
+            maximized: false,
+            restore: None,
         },
     );
 }
@@ -1262,6 +1365,13 @@ fn open_browser(
         .with_inner_size(LogicalSize::new(1220.0, 820.0))
         .with_min_inner_size(LogicalSize::new(560.0, 420.0))
         .with_window_icon(window_icon(app))
+        .with_decorations(false)
+        .with_background_color((
+            FRAME_RGB.0,
+            FRAME_RGB.1,
+            FRAME_RGB.2,
+            255,
+        ))
         .build(el)
         .unwrap_or_else(|e| {
             let msg = format!("JarBrowser could not create the browser window: {}", e);
@@ -1273,6 +1383,14 @@ fn open_browser(
     let wid = window.id();
     let scale = window.scale_factor();
     let p = proxy.clone();
+
+    // tao's undecorated shadow limits the parent-window hit test to the TOP
+    // edge; without it every edge and corner resizes (through our gutters).
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        window.set_undecorated_shadow(false);
+    }
 
     let b = WebViewBuilder::new_with_web_context(ctx)
         .with_bounds(Rect {
@@ -1309,6 +1427,8 @@ fn open_browser(
         shelf_sig: jbl::shelf_signature(app),
         suggest_q: String::new(),
         tabs_sent: String::new(),
+        maximized: false,
+        restore: None,
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -1733,11 +1853,25 @@ fn chrome_msg(
         }
 
         // ---- theme (light/dark for this jar's internal pages) ----
+        // The switch lives in Settings now (the toolbar button is gone): the
+        // page sends the value it wants, and a missing value still toggles.
         "theme" => {
-            let next = if app.theme() == "dark" { "light" } else { "dark" };
+            let want = str_of("v");
+            let next = match want {
+                "dark" => "dark",
+                "light" => "light",
+                _ => {
+                    if app.theme() == "dark" {
+                        "light"
+                    } else {
+                        "dark"
+                    }
+                }
+            };
+            if app.theme() == next {
+                return;
+            }
             app.set_theme(next);
-            let dark = next == "dark";
-            eval(&w.chrome, &format!("if(window.JarChrome)JarChrome.setTheme({});", dark));
             // re-render the active INTERNAL page themed; web pages keep
             // their own colors (we never touch the web's styling)
             if let Some(t) = w.tabs.get(w.active) {
@@ -1856,6 +1990,28 @@ fn chrome_msg(
             // Ctrl+L forwarded from the active tab: the chrome strip owns the
             // omnibox, so ask it to take focus and select the URL
             eval(&w.chrome, "if(window.JarChrome)JarChrome.focusOmni();");
+        }
+
+        // ---- window caption (frameless: our own min / max / close) ----
+        "windrag" => {
+            // dragging the caption area; a maximized window restores first,
+            // exactly like a real title bar
+            if w.maximized {
+                restore_window(w);
+            }
+            let _ = w.window.drag_window();
+        }
+        "winmin" => w.window.set_minimized(true),
+        "winmax" => {
+            if w.maximized {
+                restore_window(w);
+            } else {
+                maximize_window(w);
+            }
+            sync_win_state(w);
+        }
+        "winclose" => {
+            let _ = proxy.send_event(UserEvent::WinClose(wid));
         }
 
         // ---- tabs ----
@@ -2077,6 +2233,78 @@ fn chrome_msg(
         }
         _ => {}
     }
+}
+
+// ---------------------------------------------------------------- window frame
+
+/// Fill the monitor's WORK area (Windows) or ask the WM to maximize (Linux).
+/// A frameless Windows window maximized by the OS covers the taskbar, so we
+/// do the geometry ourselves there.
+fn maximize_window(w: &mut Win) {
+    let pos = w.window.outer_position().ok();
+    let size = w.window.inner_size();
+    if let Some(p) = pos {
+        w.restore = Some((p.x, p.y, size.width, size.height));
+    }
+    #[cfg(windows)]
+    {
+        if let Some((x, y, ww, hh)) = work_area(&w.window) {
+            w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+            w.window.set_inner_size(tao::dpi::PhysicalSize::new(ww as u32, hh as u32));
+            w.maximized = true;
+            w.relayout();
+            return;
+        }
+    }
+    w.window.set_maximized(true);
+    w.maximized = true;
+    w.relayout();
+}
+
+fn restore_window(w: &mut Win) {
+    w.maximized = false;
+    // drop the OS maximize state FIRST: a maximized window ignores position
+    // and size requests, so restoring without this did nothing at all
+    if w.window.is_maximized() {
+        w.window.set_maximized(false);
+    }
+    if let Some((x, y, ww, hh)) = w.restore.take() {
+        w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+        w.window.set_inner_size(tao::dpi::PhysicalSize::new(ww, hh));
+    }
+    w.relayout();
+}
+
+/// tell the caption buttons whether to show "maximize" or "restore"
+fn sync_win_state(w: &mut Win) {
+    let max = w.maximized || w.window.is_maximized();
+    eval(
+        &w.chrome,
+        &format!("if(window.JarChrome)JarChrome.setWin({});", if max { "true" } else { "false" }),
+    );
+}
+
+/// The monitor work area (physical px) the window sits on — Windows only.
+#[cfg(windows)]
+fn work_area(window: &Window) -> Option<(i32, i32, i32, i32)> {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let hwnd = HWND(window.hwnd() as *mut core::ffi::c_void);
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            return Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- vpn glue

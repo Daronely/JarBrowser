@@ -46,6 +46,9 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
+    # MonitorFromWindow + GetMonitorInfoW: the work area a frameless window
+    # maximizes into (the OS maximize would cover the taskbar).
+    "Win32_Graphics_Gdi",
 ] }
 
 [build-dependencies]

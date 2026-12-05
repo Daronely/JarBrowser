@@ -15,6 +15,32 @@ use crate as jbl;
 /// Embedded Inter (latin, variable 400–900).
 const FONT_B64: &str = include_str!("../assets/fonts/inter_latin.woff2.b64");
 
+/// The launcher's own logo (the README's `docs/brands/launcher-logo.png`,
+/// trimmed + resized by scripts/make_launcher_icon.py), as a data URI.
+fn launcher_logo_uri() -> String {
+    use base64::Engine as _;
+    static B64: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let b64 = B64.get_or_init(|| {
+        base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../assets/launcher_logo.png"))
+    });
+    format!("data:image/png;base64,{}", b64)
+}
+
+/// The launcher logo as an `<img>` (the jars keep their drawn SVG jar).
+fn launcher_logo_img(size: u32) -> String {
+    format!(
+        r#"<img class="jlogo" src="{}" width="{s}" height="{s}" alt="JarBrowser" draggable="false"/>"#,
+        launcher_logo_uri(),
+        s = size
+    )
+}
+
+/// 64x64 RGBA of the launcher logo, for the window/taskbar icon.
+pub fn launcher_icon_rgba() -> Vec<u8> {
+    include_bytes!("../assets/icons/launcher.rgba").to_vec()
+}
+
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -122,6 +148,12 @@ pub(crate) fn icon(name: &str, size: u32) -> String {
         "sun" => r#"<circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.6 4.6l1.7 1.7M17.7 17.7l1.7 1.7M4.6 19.4l1.7-1.7M17.7 6.3l1.7-1.7"/>"#,
         "moon" => r#"<path d="M20.6 14.2A8.6 8.6 0 0 1 9.8 3.4a8.6 8.6 0 1 0 10.8 10.8z"/>"#,
         "download" => r#"<path d="M12 3v12m0 0 5-5m-5 5-5-5"/><path d="M4 19h16"/>"#,
+        // window caption controls
+        "min" => r#"<path d="M5 12h14"/>"#,
+        "max" => r#"<rect x="5" y="5" width="14" height="14" rx="2.5"/>"#,
+        "restore" => r#"<path d="M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7a1.5 1.5 0 0 1-1.5 1.5H15"/><rect x="5" y="9" width="10" height="10" rx="1.5"/>"#,
+        "close" => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+        "star" => r#"<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9L3.5 9.7l5.9-.8z"/>"#,
         _ => r#"<circle cx="12" cy="12" r="9"/>"#,
     };
     format!(
@@ -200,6 +232,14 @@ body {{
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
 code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg); padding:1px 6px; border-radius:6px; font-size:.85em; }}
 ::selection {{ background:{a_sel}; }}
+/* form controls inherit the theme: an unstyled input defaults to BLACK text,
+   which on the dark shell was invisible (typing in the middle of the page
+   showed nothing at all). */
+input, textarea, select {{ color:var(--ink); background:var(--input-bg); border-color:var(--input-line); }}
+input::placeholder, textarea::placeholder, select::placeholder {{ color:var(--sub); opacity:1; }}
+input:-webkit-autofill, textarea:-webkit-autofill {{
+  -webkit-text-fill-color:var(--ink); box-shadow:0 0 0 1000px var(--input-bg) inset; }}
+button {{ color:inherit; }}
 .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
 .btn:active {{ transform:scale(.97); }}
 .btn {{
@@ -268,6 +308,14 @@ body {{
 h1,h2,h3 {{ font-weight:650; letter-spacing:-.012em; margin:0; }}
 code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg); padding:1px 6px; border-radius:6px; font-size:.85em; }}
 ::selection {{ background:{a_sel}; }}
+/* form controls inherit the theme: an unstyled input defaults to BLACK text,
+   which on the dark shell was invisible (typing in the middle of the page
+   showed nothing at all). */
+input, textarea, select {{ color:var(--ink); background:var(--input-bg); border-color:var(--input-line); }}
+input::placeholder, textarea::placeholder, select::placeholder {{ color:var(--sub); opacity:1; }}
+input:-webkit-autofill, textarea:-webkit-autofill {{
+  -webkit-text-fill-color:var(--ink); box-shadow:0 0 0 1000px var(--input-bg) inset; }}
+button {{ color:inherit; }}
 .btn {{ transition:background .12s, border-color .12s, transform .1s; }}
 .btn:active {{ transform:scale(.97); }}
 .btn {{
@@ -651,10 +699,33 @@ pub fn launcher_page(app: &jbl::App) -> String {
 body { background:#0a0d13; color:#e6edf3; overflow-x:hidden; }
 .bgfx { position:fixed; inset:0; pointer-events:none;
   background:
-    radial-gradient(680px 320px at 16% -8%, rgba(255,255,255,.035), transparent 70%),
-    radial-gradient(900px 460px at 106% 14%, rgba(58,74,104,.16), transparent 70%),
-    linear-gradient(180deg,#0a0d13 0%, #0c1017 100%); }
-.wrap { max-width:1020px; margin:0 auto; padding:38px 28px 64px; position:relative; }
+    radial-gradient(680px 320px at 16% -8%, rgba(255,255,255,.045), transparent 70%),
+    radial-gradient(900px 460px at 106% 14%, rgba(58,74,104,.18), transparent 70%),
+    radial-gradient(700px 380px at 40% 108%, VARACCSH2, transparent 72%),
+    linear-gradient(180deg,#0a0d13 0%, #0c1017 100%);
+  animation:jarbdrift 24s ease-in-out infinite alternate; }
+@keyframes jarbdrift { from { transform:translate3d(0,0,0) scale(1); } to { transform:translate3d(-1.4%, 1.2%, 0) scale(1.04); } }
+/* ---------- the frameless window's caption row ---------- */
+#cap { position:fixed; top:0; left:0; right:0; height:42px; display:flex; align-items:center; gap:8px;
+  padding:0 6px 0 12px; z-index:40;
+  background:linear-gradient(180deg, rgba(10,13,19,.92), rgba(10,13,19,.72));
+  -webkit-backdrop-filter:blur(14px) saturate(1.3); backdrop-filter:blur(14px) saturate(1.3);
+  border-bottom:1px solid rgba(255,255,255,.045); }
+#capbrand { display:flex; align-items:center; gap:9px; font-weight:680; font-size:12.5px; color:#c6d0dc;
+  letter-spacing:.01em; user-select:none; }
+#capfill { flex:1; height:100%; }
+.drag { cursor:default; }
+#wctl { display:flex; align-items:center; gap:2px; }
+.wbtn { width:42px; height:30px; border-radius:9px; border:none; background:transparent; color:#9aa7bb;
+  display:flex; align-items:center; justify-content:center; padding:0; cursor:pointer;
+  transition:background .14s, color .14s, transform .12s; }
+.wbtn:hover { background:rgba(255,255,255,.08); color:#f2f6fb; }
+.wbtn:active { transform:scale(.9); }
+.wbtn.wclose:hover { background:#d8433f; color:#fff; }
+#wmax .ic-restore { display:none; }
+#wmax.on .ic-restore { display:block; }
+#wmax.on .ic-max { display:none; }
+.wrap { max-width:1020px; margin:0 auto; padding:70px 28px 64px; position:relative; }
 /* ---------- section nav ---------- */
 nav.sections { display:flex; gap:6px; margin:0 0 24px; padding:6px; background:#0f141d;
   border:1px solid #1b2230; border-radius:16px; width:fit-content;
@@ -670,6 +741,8 @@ nav.sections button:active { transform:scale(.96); }
 /* ---------- header ---------- */
 header { display:flex; align-items:center; gap:18px; margin-bottom:26px; }
 header .jar { filter:drop-shadow(0 12px 36px rgba(0,0,0,.5)); }
+img.jlogo { display:block; border-radius:22%; filter:drop-shadow(0 6px 18px rgba(0,0,0,.45)); }
+#capbrand img.jlogo { border-radius:22%; filter:none; }
 header .titles h1 { font-size:24px; color:#f4f7fb; letter-spacing:-.022em; display:flex; align-items:center; gap:11px; }
 header .titles .tag { font-size:.6rem; font-weight:750; letter-spacing:.15em; color:#8b98ab;
   border:1px solid #262f3e; background:#131924; padding:4px 10px; border-radius:999px; text-transform:uppercase; }
@@ -951,6 +1024,15 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
 
     let body = format!(
         r#"<div class="bgfx"></div>
+<div id="cap" class="drag">
+  <div id="capbrand" class="drag">{capjar}<span>JarBrowser</span></div>
+  <div id="capfill" class="drag"></div>
+  <div id="wctl">
+    <button class="wbtn" id="wmin" type="button" title="Minimize" aria-label="Minimize">{imin}</button>
+    <button class="wbtn" id="wmax" type="button" title="Maximize" aria-label="Maximize">{imax}{irestore}</button>
+    <button class="wbtn wclose" id="wclose" type="button" title="Close" aria-label="Close window">{iclose}</button>
+  </div>
+</div>
 <div class="wrap">
   <header>
     {jar}
@@ -980,7 +1062,12 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
 </div>
 <div id="veil"></div>
 <aside id="panel" role="dialog" aria-modal="true" aria-label="Edit jar" aria-hidden="true"></aside>"#,
-        jar = jar_svg(accent, 46),
+        jar = launcher_logo_img(56),
+        capjar = launcher_logo_img(22),
+        imin = icon("min", 14),
+        imax = icon("max", 13),
+        irestore = icon("restore", 13),
+        iclose = icon("close", 14),
         iplus = icon("plus", 15),
         ibolt = icon("bolt", 15),
         ibrowser = icon("browser", 15),
@@ -1119,6 +1206,31 @@ panel.addEventListener('keydown', function (e) {{
     document.getElementById('p-save').click(); }}
 }});
 
+// ---------------- the frameless window ----------------
+document.addEventListener('mousedown', function (e) {{
+  if (e.button !== 0) return;
+  var d = e.target.closest ? e.target.closest('.drag') : null;
+  if (!d) return;
+  if (e.target.closest('button, input, a, .card')) return;
+  e.preventDefault();
+  JarBrowser.send({{ cmd: 'windrag' }});
+}});
+document.addEventListener('dblclick', function (e) {{
+  var d = e.target.closest ? e.target.closest('.drag') : null;
+  if (!d || e.target.closest('button, input, a, .card')) return;
+  JarBrowser.send({{ cmd: 'winmax' }});
+}});
+document.getElementById('wctl').addEventListener('click', function (e) {{
+  var b = e.target.closest ? e.target.closest('button') : null;
+  if (!b) return;
+  if (b.id === 'wmin') JarBrowser.send({{ cmd: 'winmin' }});
+  else if (b.id === 'wmax') JarBrowser.send({{ cmd: 'winmax' }});
+  else if (b.id === 'wclose') JarBrowser.send({{ cmd: 'winclose' }});
+}});
+window.JarChrome = {{ setWin: function (max) {{
+  var b = document.getElementById('wmax'); if (b) b.classList.toggle('on', !!max);
+}} }};
+
 // ---------------- create busy-state ----------------
 // Rust answers with a "create-done" toast; the busy state stays until then
 // (the 4s fallback only guards a lost answer, e.g. after a reload).
@@ -1178,92 +1290,127 @@ setTimeout(function () {{
 pub fn chrome_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let a_ring = rgba_of(accent, 0.22);
+    let a_soft = rgba_of(accent, 0.13);
     let extra = format!(
         r#"
-html,body {{ height:100%; }}
-#jbc {{ position:fixed; inset:0; display:flex; flex-direction:column;
-  background:#0e131c; font-size:13px; }}
-/* tab strip (scrolls when tabs overflow — they used to vanish off-edge) */
-#tabs {{ display:flex; align-items:flex-end; gap:4px; padding:7px 10px 0; overflow-x:auto; overflow-y:hidden;
-  scrollbar-width:thin; scrollbar-color:#2c3546 transparent;
-  background:linear-gradient(#0e131c,#0e131c); }}
-#tabs::-webkit-scrollbar {{ height:4px; }}
-#tabs::-webkit-scrollbar-thumb {{ background:#2c3546; border-radius:4px; }}
-#tabs::-webkit-scrollbar-track {{ background:transparent; }}
-/* hand cursor on every clickable control */
-button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
-[data-i], [data-name], .tab .x, #newtab, .row1 .jar, .halo {{ cursor:pointer; }}
-.tab {{ display:flex; align-items:center; gap:8px; height:34px; flex:0 1 208px; min-width:88px;
-  padding:0 5px 0 13px; border-radius:10px 10px 0 0; background:#161c28; color:#7e8ba0;
-  cursor:pointer; user-select:none;
-  transition:background .13s, color .13s, box-shadow .13s, transform .13s; }}
-.tab:hover {{ background:#1c2331; color:#a5b1c4; transform:translateY(-1px); }}
-.tab.on {{ background:linear-gradient(170deg,#1a2334,#171f2e); color:#e8eef6;
-  box-shadow:inset 0 -2px 0 0 var(--jb), inset 0 1px 0 rgba(255,255,255,.05);
-  font-weight:600; transform:none; }}
-.tab .fav {{ width:16px; height:16px; border-radius:5px; background:#2a3446; opacity:.9;
-  color:#fff; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0; }}
-.tab:focus-visible {{ outline:2px solid var(--jb); outline-offset:-2px; }}
-.tab .x:focus-visible {{ outline:2px solid var(--jb); outline-offset:1px; }}
-.tab .t {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }}
-.tab .x {{ width:20px; height:20px; border-radius:6px; border:none; background:transparent;
-  color:#7e8ba0; flex-shrink:0; display:none; padding:0;
-  /* display:none -> display:flex (was block): switching to block killed the
-     flex centering, so the hover square sat off-center with the X top-left */
-  align-items:center; justify-content:center; font:inherit; }}
-.tab .x svg {{ display:block; }}
-.tab:hover .x, .tab.on .x, .tab:focus-within .x {{ display:flex; }}
-.tab .x:hover {{ background:#313b4e; color:#d7dfe9; }}
-.tab .x:active {{ transform:scale(.86); }}
-#newtab {{ width:32px; height:28px; border-radius:8px; text-align:center;
-  display:flex; align-items:center; justify-content:center; align-self:center; flex-shrink:0;
-  color:#7e8ba0; background:transparent; border:none; font:inherit; cursor:pointer;
-  transition:background .13s, color .13s, transform .1s; }}
-#newtab:hover {{ background:#1c2331; color:#e8eef6; }}
-#newtab:active {{ transform:scale(.92); }}
-/* toolbar — liquid glass: translucent over the tab strip edge, blur when the
-   engine supports it, solid fallback first (WebKitGTK parses what it can) */
-#bar {{ display:flex; align-items:center; gap:4px; padding:7px 10px;
-  background:#171f2e; background:rgba(23,31,46,.92);
-  -webkit-backdrop-filter:blur(14px) saturate(1.25); backdrop-filter:blur(14px) saturate(1.25);
-  box-shadow:0 1px 0 #0a0d13, 0 2px 12px rgba(0,0,0,.25), 0 1px 0 rgba(255,255,255,.03) inset; }}
-.nav {{ width:36px; height:36px; border-radius:10px; border:none; background:transparent;
-  transition:background .13s, transform .1s, color .13s;
-  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:16px; }}
-.nav:hover {{ background:#212a3c; color:#e8eef6; }}
-.nav:active {{ transform:scale(.9); }}
-#omni {{ flex:1; display:flex; align-items:center; gap:9px; height:40px;
-  background:#0f141f; border-radius:999px; padding:0 5px 0 16px;
-  border:1.5px solid #1e2634; position:relative;
-  transition:background .15s,border-color .15s,box-shadow .25s; }}
-#omni:focus-within {{ background:#0c1018; border-color:var(--jb);
-  box-shadow:0 0 0 4px {a_ring}, 0 8px 24px -12px {a_ring}; }}
-#omni svg {{ color:#5d6980; flex-shrink:0; }}
-#url {{ flex:1; min-width:0; border:none; outline:none; background:transparent;
-  font:inherit; font-size:13.5px; color:#e8eef6; }}
-#url::placeholder {{ color:#566070; }}
-.act {{ width:36px; height:36px; border-radius:10px; border:none; background:transparent;
-  display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:15px;
-  transition:background .13s, color .13s, transform .1s; }}
-.act:hover {{ background:#212a3c; color:#e8eef6; }}
-.act:active {{ transform:scale(.9); }}
-.act.on {{ background:var(--jb); color:#0c0f14; }}
-#theme .ic-sun {{ display:none; }}
-#theme.on .ic-sun {{ display:block; }}
-#theme.on .ic-moon {{ display:none; }}
-#jarbtn {{ display:flex; align-items:center; gap:7px; padding:4px 14px 4px 5px; border-radius:999px;
-  background:#0f141f; border:1px solid #1e2634; font-weight:620; font-size:12px; color:#dbe3ec;
-  transition:border-color .13s, box-shadow .13s; }}
-#jarbtn:hover {{ border-color:var(--jb); box-shadow:0 6px 18px -10px {a_ring}; }}
-"#,
+ html,body {{ height:100%; overflow:hidden; }}
+ #jbc {{ position:fixed; inset:0; display:flex; flex-direction:column;
+   background:
+     radial-gradient(520px 180px at 8% -30%, {a_soft}, transparent 70%),
+     radial-gradient(620px 220px at 96% -40%, rgba(92,120,170,.16), transparent 70%),
+     linear-gradient(180deg,#0d121a 0%, #101722 100%);
+   font-size:13px; }}
+ /* ---------- the caption row: brand · tabs · + · drag · window controls ---------- */
+ #tabsrow {{ display:flex; align-items:flex-end; gap:6px; height:44px; padding:6px 6px 0 10px; }}
+ #brand {{ display:flex; align-items:center; gap:8px; height:32px; padding:0 10px 0 4px; flex-shrink:0;
+   color:#9aa7bb; font-weight:640; font-size:12px; letter-spacing:.01em; user-select:none;
+   border-radius:10px; transition:background .15s, color .15s; }}
+ #brand:hover {{ background:rgba(255,255,255,.04); color:#dbe4ee; }}
+ #brand span {{ max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+ .drag {{ cursor:default; }}
+ #dragfill {{ flex:1 1 24px; min-width:16px; height:32px; }}
+ /* tab strip (scrolls when tabs overflow — they used to vanish off-edge) */
+ #tabs {{ display:flex; align-items:flex-end; gap:5px; min-width:0; flex:0 1 auto; overflow-x:auto;
+   overflow-y:hidden; scrollbar-width:thin; scrollbar-color:#2c3546 transparent; }}
+ #tabs::-webkit-scrollbar {{ height:0; }}
+ #tabs::-webkit-scrollbar-thumb {{ background:#2c3546; border-radius:4px; }}
+ /* hand cursor on every clickable control */
+ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
+ [data-i], [data-name], .tab .x, #newtab, .wbtn {{ cursor:pointer; }}
+ .tab {{ display:flex; align-items:center; gap:8px; height:34px; flex:0 1 214px; min-width:92px;
+   padding:0 5px 0 10px; border-radius:13px 13px 0 0; color:#8492a8; position:relative;
+   background:linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012));
+   border:1px solid rgba(255,255,255,.045); border-bottom:none;
+   cursor:pointer; user-select:none;
+   transition:background .18s cubic-bezier(.2,.8,.3,1), color .18s, transform .18s cubic-bezier(.2,.8,.3,1),
+     border-color .18s, box-shadow .18s; }}
+ .tab:hover {{ background:linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.03));
+   color:#b4c0d2; transform:translateY(-1px); }}
+ .tab.on {{ background:linear-gradient(180deg,#1d2738,#182131); color:#eef3f9; font-weight:600;
+   border-color:rgba(255,255,255,.09);
+   box-shadow:0 -1px 0 rgba(255,255,255,.04) inset, 0 -10px 26px -18px {a_ring}; transform:none; }}
+ .tab.on::after {{ content:''; position:absolute; left:12px; right:12px; bottom:0; height:2px;
+   border-radius:2px 2px 0 0; background:linear-gradient(90deg, transparent, var(--jb), transparent);
+   opacity:.9; }}
+ .tab .fav {{ width:16px; height:16px; border-radius:5px; background:#2a3446; opacity:.95;
+   color:#fff; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center;
+   flex-shrink:0; overflow:hidden; }}
+ .tab .fav.has {{ background:transparent; border-radius:4px; }}
+ .tab .fav img {{ width:16px; height:16px; object-fit:contain; display:block; }}
+ .tab:focus-visible {{ outline:2px solid var(--jb); outline-offset:-2px; }}
+ .tab .x:focus-visible {{ outline:2px solid var(--jb); outline-offset:1px; }}
+ .tab .t {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }}
+ .tab .x {{ width:20px; height:20px; border-radius:7px; border:none; background:transparent;
+   color:#7e8ba0; flex-shrink:0; display:none; padding:0;
+   /* display:none -> display:flex (was block): switching to block killed the
+      flex centering, so the hover square sat off-center with the X top-left */
+   align-items:center; justify-content:center; font:inherit;
+   transition:background .13s, color .13s, transform .12s; }}
+ .tab .x svg {{ display:block; }}
+ .tab:hover .x, .tab.on .x, .tab:focus-within .x {{ display:flex; }}
+ .tab .x:hover {{ background:#313b4e; color:#e4ebf3; }}
+ .tab .x:active {{ transform:scale(.84); }}
+ #newtab {{ width:30px; height:30px; border-radius:10px; text-align:center; margin-bottom:2px;
+   display:flex; align-items:center; justify-content:center; align-self:flex-end; flex-shrink:0;
+   color:#8492a8; background:transparent; border:none; font:inherit; cursor:pointer;
+   transition:background .16s, color .16s, transform .14s cubic-bezier(.2,1.4,.4,1); }}
+ #newtab:hover {{ background:rgba(255,255,255,.07); color:#eef3f9; transform:scale(1.08); }}
+ #newtab:active {{ transform:scale(.9); }}
+ /* ---------- window controls (the window is frameless) ---------- */
+ #wctl {{ display:flex; align-items:flex-end; gap:2px; flex-shrink:0; margin-bottom:2px; }}
+ .wbtn {{ width:42px; height:30px; border-radius:9px; border:none; background:transparent; color:#9aa7bb;
+   display:flex; align-items:center; justify-content:center; padding:0;
+   transition:background .14s, color .14s, transform .12s; }}
+ .wbtn:hover {{ background:rgba(255,255,255,.08); color:#f2f6fb; }}
+ .wbtn:active {{ transform:scale(.9); }}
+ .wbtn.wclose:hover {{ background:#d8433f; color:#fff; }}
+ #wmax .ic-restore {{ display:none; }}
+ #wmax.on .ic-restore {{ display:block; }}
+ #wmax.on .ic-max {{ display:none; }}
+ /* ---------- toolbar: liquid glass ---------- */
+ #bar {{ display:flex; align-items:center; gap:5px; padding:7px 10px 8px; flex:1;
+   background:rgba(20,27,40,.86);
+   -webkit-backdrop-filter:blur(16px) saturate(1.3); backdrop-filter:blur(16px) saturate(1.3);
+   box-shadow:0 1px 0 #0a0d13, 0 6px 20px -12px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.04) inset; }}
+ .nav {{ width:34px; height:34px; border-radius:11px; border:none; background:transparent;
+   transition:background .16s, transform .14s cubic-bezier(.2,1.4,.4,1), color .16s;
+   display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:16px; }}
+ .nav:hover {{ background:rgba(255,255,255,.07); color:#eef3f9; transform:scale(1.06); }}
+ .nav:active {{ transform:scale(.9); }}
+ #omni {{ flex:1; display:flex; align-items:center; gap:9px; height:38px;
+   background:rgba(9,13,20,.72); border-radius:999px; padding:0 6px 0 16px;
+   border:1.5px solid rgba(255,255,255,.06); position:relative;
+   transition:background .18s, border-color .18s, box-shadow .28s, transform .18s; }}
+ #omni:focus-within {{ background:#0a0e15; border-color:var(--jb); transform:translateY(-1px);
+   box-shadow:0 0 0 4px {a_ring}, 0 10px 28px -14px {a_ring}; }}
+ #omni svg {{ color:#5d6980; flex-shrink:0; transition:color .18s; }}
+ #omni:focus-within svg {{ color:var(--jb); }}
+ #url {{ flex:1; min-width:0; border:none; outline:none; background:transparent;
+   font:inherit; font-size:13.5px; color:#eef3f9; }}
+ #url::placeholder {{ color:#566070; }}
+ .act {{ width:34px; height:34px; border-radius:11px; border:none; background:transparent;
+   display:flex; align-items:center; justify-content:center; color:#8b98ab; font-size:15px;
+   transition:background .16s, color .16s, transform .14s cubic-bezier(.2,1.4,.4,1); }}
+ .act:hover {{ background:rgba(255,255,255,.07); color:#eef3f9; transform:scale(1.06); }}
+ .act:active {{ transform:scale(.9); }}
+ .act.on {{ background:var(--jb); color:#0c0f14; }}
+ "#,
         a_ring = a_ring,
+        a_soft = a_soft,
     );
 
-    // both theme icons ride in the button; CSS shows the one that applies
-    let itheme = format!("{}{}", icon("moon", 15), icon("sun", 15));
     format!(
         r#"{shell}<div id="jbc">
-  <div id="tabs"></div>
+  <div id="tabsrow">
+    <div id="brand" class="drag" title="Drag to move · double-click to maximize">{jar}<span>{name}</span></div>
+    <div id="tabs"></div>
+    <div id="dragfill" class="drag"></div>
+    <div id="wctl">
+      <button class="wbtn" id="wmin" type="button" title="Minimize" aria-label="Minimize">{imin}</button>
+      <button class="wbtn" id="wmax" type="button" title="Maximize" aria-label="Maximize">{imax}{irestore}</button>
+      <button class="wbtn wclose" id="wclose" type="button" title="Close" aria-label="Close window">{iclose}</button>
+    </div>
+  </div>
   <div id="bar">
     <button class="nav" id="back" title="Back (Alt+←)">{iback}</button>
     <button class="nav" id="fwd" title="Forward (Alt+→)">{ifwd}</button>
@@ -1275,26 +1422,24 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
     <button class="act" id="vpn" title="VPN panel (Ctrl+P)">{ivpn}</button>
     <button class="act" id="history" title="History (Ctrl+H)">{ihist}</button>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
-    <button class="act{theme_on}" id="theme" title="Light / dark theme" aria-label="Toggle light or dark theme">{itheme}</button>
     <button class="act" id="settings" title="Settings" aria-label="Settings">{igear}</button>
-    <button id="jarbtn" title="New tab (start page)" aria-label="New tab with the start page">{jar}<span>{name}</span></button>
   </div>
 </div>
 <script>
 {ident}
 JarBrowser.bind(document);
-var TABS=[], ACTIVE=0;
+var TABS=[], ACTIVE=0, FAV={{}};
 // ---- omnibox suggestions state (the dropdown itself renders in the ACTIVE
 // TAB webview — the chrome strip is only 96px tall and clips; the overlay
 // lives at the top of the page area, right under the omnibox) ----
 var SUG=[], SUG_SEL=-1, sugTimer=null;
 function el(i){{ return document.getElementById(i); }}
 function esc(s){{ return String(s==null?'':s).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}}); }}
-function letter(u){{ try{{ var h=new URL(u).hostname.replace('www.',''); return (h[0]||'+').toUpperCase(); }}catch(e){{ return '+'; }} }}
+function hostOf(u){{ try{{ return new URL(u).hostname.replace(/^www\./,''); }}catch(e){{ return ''; }} }}
+function letter(u){{ var h=hostOf(u); return ((h[0]||'+').toUpperCase()); }}
 // stable per-host hue so every site keeps its own tab color
 function hue(u){{
-  var h=0, s='';
-  try{{ s=new URL(u).hostname; }}catch(e){{ s=String(u||''); }}
+  var h=0, s=hostOf(u) || String(u||'');
   for (var i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%360;
   return h;
 }}
@@ -1326,9 +1471,24 @@ function render(){{
     var title = t.title || 'New Tab';
     var fav = d.querySelector('.fav'), tt = d.querySelector('.t'), x = d.querySelector('.x');
     if (tt.textContent !== title) tt.textContent = title;
-    var L = letter(t.url);
-    if (fav.textContent !== L) fav.textContent = L;
-    fav.style.background = 'hsl('+hue(t.url)+',48%,40%)';
+    // real site logo when Rust fetched one, letter tile otherwise
+    var h = hostOf(t.url), f = FAV[h];
+    if (f) {{
+      if (fav.dataset.f !== f) {{
+        fav.dataset.f = f;
+        fav.innerHTML = '<img alt="" src="' + f + '">';
+        fav.classList.add('has');
+        fav.style.background = 'transparent';
+      }}
+    }} else {{
+      var L = letter(t.url);
+      if (fav.dataset.f !== '' || !fav.classList.contains('has') === false) {{
+        fav.dataset.f = '';
+        fav.textContent = L;
+        fav.classList.remove('has');
+      }} else if (fav.textContent !== L) {{ fav.textContent = L; }}
+      fav.style.background = 'hsl('+hue(t.url)+',48%,40%)';
+    }}
     x.setAttribute('data-x', i);
     d.title = t.url ? (title + ' — ' + t.url) : title;
   }}
@@ -1358,7 +1518,10 @@ JarChrome = {{
   setTabs: function (t,a) {{ TABS=t||[]; ACTIVE=a||0; render(); }},
   focusOmni: function () {{ var u=el('url'); u.focus(); u.select(); }},
   setVpn: function (on) {{ el('vpn').classList.toggle('on', !!on); }},
-  setTheme: function (dark) {{ el('theme').classList.toggle('on', !!dark); }},
+  // window maximize state (the caption button swaps to "restore")
+  setWin: function (max) {{ var b=el('wmax'); if (b) b.classList.toggle('on', !!max); }},
+  // a real site favicon arrived (data URI)
+  setFav: function (host, data) {{ if (!host || !data) return; FAV[host] = data; render(); }},
   // Rust replies with (q, items of t/u/k) — mirror for keyboard fill; the
   // dropdown DOM itself is rendered by Rust into the active tab webview.
   setSuggest: function (q, items) {{
@@ -1366,6 +1529,21 @@ JarChrome = {{
     SUG = items || []; SUG_SEL = -1;
   }}
 }};
+// ---- the frameless window: drag / maximize / caption buttons ----
+document.addEventListener('mousedown', function (e) {{
+  if (e.button !== 0) return;
+  var d = e.target.closest ? e.target.closest('.drag') : null;
+  if (!d) return;
+  // never hijack a control that happens to sit inside the drag area
+  if (e.target.closest('button, .tab, input, a')) return;
+  e.preventDefault();
+  JarBrowser.send({{cmd:'windrag'}});
+}});
+document.addEventListener('dblclick', function (e) {{
+  var d = e.target.closest ? e.target.closest('.drag') : null;
+  if (!d || e.target.closest('button, .tab, input, a')) return;
+  JarBrowser.send({{cmd:'winmax'}});
+}});
 document.addEventListener('click', function (e) {{
   var x = e.target.closest ? e.target.closest('[data-x]') : null;
   if (x) {{ JarBrowser.send({{cmd:'closetab', idx:+x.getAttribute('data-x')}}); return; }}
@@ -1384,9 +1562,10 @@ document.addEventListener('click', function (e) {{
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
   if (id==='history') {{ JarBrowser.send({{cmd:'history'}}); return; }}
   if (id==='vpn') {{ JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
-  if (id==='theme') {{ JarBrowser.send({{cmd:'theme'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
-  if (id==='jarbtn') {{ JarBrowser.send({{cmd:'newtab'}}); return; }}
+  if (id==='wmin') {{ JarBrowser.send({{cmd:'winmin'}}); return; }}
+  if (id==='wmax') {{ JarBrowser.send({{cmd:'winmax'}}); return; }}
+  if (id==='wclose') {{ JarBrowser.send({{cmd:'winclose'}}); return; }}
 }});
 // middle click on a tab closes it (Chrome muscle memory)
 document.addEventListener('mouseup', function (e) {{
@@ -1452,7 +1631,7 @@ el('url').addEventListener('dblclick', function(){{ this.select(); }});
 document.addEventListener('keydown', function(e){{
   if (e.key!=='Enter' && e.key!==' ') return;
   var b = e.target.closest ? e.target.closest('button') : null;
-  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='history'||b.id==='theme'||b.id==='settings'||b.id==='newtab'||b.id==='jarbtn')) {{
+  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='history'||b.id==='settings'||b.id==='newtab'||b.id==='wmin'||b.id==='wmax'||b.id==='wclose')) {{
     // preventDefault for BOTH keys: Enter already activates a button
     // natively, so calling click() on top of it fired every toolbar action
     // twice (two history steps, dock open+close, theme toggled back)
@@ -1475,38 +1654,54 @@ document.getElementById('tabs').addEventListener('wheel', function (e) {{
     e.preventDefault();
   }}
 }}, {{ passive: false }});
+// physical keys (e.code), not characters: a Persian layout must still get
+// Ctrl+H / Ctrl+T / Ctrl+W
+var HKC = {{KeyT:'t',KeyW:'w',KeyJ:'j',KeyH:'h',KeyP:'p',KeyR:'r',KeyL:'l'}};
+function hk(e){{
+  var code = e.code || '';
+  if (HKC[code]) return HKC[code];
+  if (code === 'Tab' || e.key === 'Tab') return 'tab';
+  if (code === 'ArrowLeft' || e.key === 'ArrowLeft') return 'back';
+  if (code === 'ArrowRight' || e.key === 'ArrowRight') return 'fwd';
+  var k = (e.key || '').toLowerCase();
+  return (k.length === 1 && 'twjhprl'.indexOf(k) >= 0) ? k : null;
+}}
 window.addEventListener('keydown', function(e){{
   var c=e.ctrlKey||e.metaKey;
-  if (c && e.key==='Tab') {{ e.preventDefault(); JarBrowser.send({{cmd:'nexttab', dir:(e.shiftKey?-1:1)}}); return; }}
-  if (c && e.key==='l') {{ e.preventDefault(); JarChrome.focusOmni(); }}
-  if (c && e.key==='t') {{ e.preventDefault(); JarBrowser.send({{cmd:'newtab'}}); }}
-  if (c && e.key==='w') {{ e.preventDefault(); JarBrowser.send({{cmd:'closetab', idx:ACTIVE}}); }}
-  if (c && e.key==='j') {{ e.preventDefault(); JarBrowser.send({{cmd:'vault'}}); }}
-  if (c && e.key==='h') {{ e.preventDefault(); JarBrowser.send({{cmd:'history'}}); }}
-  if (c && e.key==='p') {{ e.preventDefault(); JarBrowser.send({{cmd:'vpntoggle'}}); }}
-  if (c && e.key==='r') {{ e.preventDefault(); JarBrowser.send({{cmd:'reload'}}); }}
-  if (e.altKey && e.key==='ArrowLeft') {{ e.preventDefault(); JarBrowser.send({{cmd:'back'}}); }}
-  if (e.altKey && e.key==='ArrowRight') {{ e.preventDefault(); JarBrowser.send({{cmd:'forward'}}); }}
+  var k = hk(e);
+  if (!k) return;
+  if (c && !e.altKey) {{
+    if (k==='tab') {{ e.preventDefault(); JarBrowser.send({{cmd:'nexttab', dir:(e.shiftKey?-1:1)}}); return; }}
+    if (k==='l') {{ e.preventDefault(); JarChrome.focusOmni(); return; }}
+    if (k==='t') {{ e.preventDefault(); JarBrowser.send({{cmd:'newtab'}}); return; }}
+    if (k==='w') {{ e.preventDefault(); JarBrowser.send({{cmd:'closetab', idx:ACTIVE}}); return; }}
+    if (k==='j') {{ e.preventDefault(); JarBrowser.send({{cmd:'vault'}}); return; }}
+    if (k==='h') {{ e.preventDefault(); JarBrowser.send({{cmd:'history'}}); return; }}
+    if (k==='p') {{ e.preventDefault(); JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
+    if (k==='r') {{ e.preventDefault(); JarBrowser.send({{cmd:'reload'}}); return; }}
+  }} else if (e.altKey && !c) {{
+    if (k==='back') {{ e.preventDefault(); JarBrowser.send({{cmd:'back'}}); }}
+    else if (k==='fwd') {{ e.preventDefault(); JarBrowser.send({{cmd:'forward'}}); }}
+  }}
 }});
 </script></body></html>"#,
         shell = shell_dark("chrome", accent, &extra),
         ident = identity_js(app),
-        // the moon/sun must show the CURRENT state, not "switch to dark" on a
-        // jar that is already dark
-        theme_on = if app.theme() == "dark" { " on" } else { "" },
-        jar = jar_svg(accent, 26),
+        jar = jar_svg(accent, 20),
         name = esc(&app.name),
         ivault = icon("key", 15),
         ivpn = icon("bolt", 15),
         ihist = icon("history", 15),
-        itheme = itheme,
         iback = icon("back", 16),
         ifwd = icon("fwd", 16),
         ireload = icon("reload", 16),
         igear = icon("gear", 15),
+        imin = icon("min", 14),
+        imax = icon("max", 13),
+        irestore = icon("restore", 13),
+        iclose = icon("close", 14),
     )
 }
-
 
 // ================================================================ NEW TAB
 
@@ -1605,13 +1800,6 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
 .stats b {{ color:var(--ink); }}
 .foot {{ margin-top:28px; color:var(--sub); font-size:.78rem; }}
 .foot code {{ background:var(--code-bg); }}
-.theme-fab {{ position:fixed; top:18px; right:18px; width:42px; height:42px; border-radius:13px;
-  border:1px solid var(--line); background:var(--card); color:var(--sub); cursor:pointer;
-  display:flex; align-items:center; justify-content:center;
-  box-shadow:0 10px 28px -14px rgba(16,24,40,.28);
-  transition:color .15s, border-color .15s, transform .15s; }}
-.theme-fab:hover {{ color:var(--jb); border-color:var(--jb); transform:translateY(-1px) rotate(8deg); }}
-.theme-fab:active {{ transform:scale(.92); }}
 "#,
         a_glow = a_glow,
         a_glow2 = a_glow2,
@@ -1620,7 +1808,7 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
     );
 
     format!(
-        r#"{shell}<div class="aurora"></div><button class="theme-fab" data-cmd="theme" title="Switch light/dark theme">{itheme}</button><div class="start"><div class="inner">
+        r#"{shell}<div class="aurora"></div><div class="start"><div class="inner">
   <div class="logo">{jar}</div>
   <h1>{name}</h1>
   <p class="sub">One jar, one identity — cookies, logins and history never mix with the others.</p>
@@ -1665,7 +1853,6 @@ document.getElementById('q').focus();
         igear = icon("gear", 14),
         ibolt = icon("bolt", 14),
         ihist = icon("history", 14),
-        itheme = icon(if dark { "sun" } else { "moon" }, 17),
     )
 }
 
@@ -1878,6 +2065,14 @@ pub fn settings_page(app: &jbl::App) -> String {
         )
     };
 
+    let theme_chips = format!(
+        r#"<button class="eng{ld}" data-cmd="theme" data-v="light">{isun} Light</button><button class="eng{dd}" data-cmd="theme" data-v="dark">{imoon} Dark</button>"#,
+        ld = if app.theme() != "dark" { " on" } else { "" },
+        dd = if app.theme() == "dark" { " on" } else { "" },
+        isun = icon("sun", 14),
+        imoon = icon("moon", 14),
+    );
+
     let extra = r#"
 .wrap { max-width:800px; margin:0 auto; padding:28px 20px 36px; }
 .head { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
@@ -1904,6 +2099,12 @@ pub fn settings_page(app: &jbl::App) -> String {
     format!(
         r#"{shell}<div class="wrap">
   <div class="head"><h1>Settings</h1><button class="btn" data-cmd="home">← Back</button></div>
+
+  <div class="card">
+    <h3>Appearance</h3>
+    <p class="hint">The look of this jar's own pages (start page, passwords, history…). Web pages keep their own colors.</p>
+    <div class="engines">{theme_chips}</div>
+  </div>
 
   <div class="card">
     <h3>Search engine</h3>
@@ -1944,6 +2145,7 @@ JarBrowser.bind(document);
 </script></body></html>"#,
         shell = shell_themed(app, "Settings", accent, &extra),
         chips = chips,
+        theme_chips = theme_chips,
         never = never_html,
         name = esc(&app.name),
         data = esc(app.profile.to_string_lossy().as_ref()),
@@ -2681,22 +2883,34 @@ pub const USER_JS: &str = r##"
   // lives in the tab webview (show_active() focuses it), so Ctrl+T/W/H/J/P/
   // R/L, Ctrl+Tab and Alt+arrows were dead unless the omnibox had focus.
   // Forward them from here; Rust maps them to the same commands.
+  // Physical key -> shortcut. `e.key` is the CHARACTER the current layout
+  // produces, so on a Persian/Arabic/Cyrillic keyboard Ctrl+H arrives as
+  // "ه" and every shortcut silently died; `e.code` is the physical key and
+  // never changes with the layout.
+  var HK_CODES = { KeyT: 't', KeyW: 'w', KeyJ: 'j', KeyH: 'h', KeyP: 'p', KeyR: 'r', KeyL: 'l' };
+  function hkKey(e) {
+    var code = e.code || '';
+    if (HK_CODES[code]) return HK_CODES[code];
+    if (code === 'Tab' || e.key === 'Tab') return 'tab';
+    if (code === 'ArrowLeft' || e.key === 'ArrowLeft') return 'back';
+    if (code === 'ArrowRight' || e.key === 'ArrowRight') return 'fwd';
+    // no `code` (synthetic / exotic input): fall back to the character
+    var k = (e.key || '').toLowerCase();
+    if (k.length === 1 && 'twjhprl'.indexOf(k) >= 0) return k;
+    return null;
+  }
+
   document.addEventListener('keydown', function (e) {
     try {
       var c = e.ctrlKey || e.metaKey;
       var k = null, dir = 1;
       if (c && !e.altKey) {
-        if (e.key === 'Tab') { k = 'tab'; dir = e.shiftKey ? -1 : 1; }
-        else if (e.key === 't' || e.key === 'T') k = 't';
-        else if (e.key === 'w' || e.key === 'W') k = 'w';
-        else if (e.key === 'j' || e.key === 'J') k = 'j';
-        else if (e.key === 'h' || e.key === 'H') k = 'h';
-        else if (e.key === 'p' || e.key === 'P') k = 'p';
-        else if (e.key === 'r' || e.key === 'R') k = 'r';
-        else if (e.key === 'l' || e.key === 'L') k = 'l';
+        k = hkKey(e);
+        if (k === 'back' || k === 'fwd') k = null; // Alt+arrows only
+        if (k === 'tab') dir = e.shiftKey ? -1 : 1;
       } else if (e.altKey && !c) {
-        if (e.key === 'ArrowLeft') k = 'back';
-        else if (e.key === 'ArrowRight') k = 'fwd';
+        k = hkKey(e);
+        if (k !== 'back' && k !== 'fwd') k = null;
       }
       if (!k) return;
       // only a REAL key press: page JS can dispatch synthetic keydown events,
@@ -2724,6 +2938,9 @@ pub const USER_JS: &str = r##"
     suggest: function (o) { if (o === null || o === undefined) sugRemove(); else suggestRender(o); },
     suggestSel: suggestSel,
     setIdentity: function (o) { for (var k in o) ID[k] = o[k]; ensureCss(); },
+    // physical key -> shortcut name (exposed for the UI matrix; it grants
+    // nothing — a page can already read e.code itself)
+    hkKey: hkKey,
     ID: ID
   };
 })();

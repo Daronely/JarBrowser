@@ -11,6 +11,7 @@
 //! name and a distinct jar color. It never expires and works from any
 //! folder, because data is always read from the fixed root on C:.
 
+pub mod favicon;
 pub mod names;
 pub mod ui;
 pub mod vpn;
