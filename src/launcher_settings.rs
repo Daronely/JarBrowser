@@ -70,14 +70,13 @@ input.dir::placeholder { color:#566070; }
 
   <div class="card">
     <h3>Browsers folder</h3>
-    <div class="desc">Where jars live. New jars are created here; the launcher must run from this folder.</div>
+    <div class="desc">Where jars live. New jars are created here.</div>
     <div class="pathbox">
       <code id="bdir" title="{bdir}">{bdir}</code>
       <button class="btn small" data-cmd="openbrowsers">Open folder</button>
       <button class="btn small" data-cmd="copybrowsers">Copy path</button>
     </div>
-    <div class="hint">To move the whole installation: quit JarBrowser, move the folder (with every
-    jar exe in it), launch JarBrowser from the new location — jars re-appear automatically.</div>
+    <div class="hint">{jars_note}</div>
   </div>
 
   <div class="card">
@@ -88,8 +87,9 @@ input.dir::placeholder { color:#566070; }
       <button class="btn small" data-cmd="opendownloads">Open folder</button>
     </div>
     <div class="row">
-      <input class="dir" id="ndir" placeholder="Custom downloads folder (full path)" value="{downloads_val}"/>
-      <button class="btn small save" data-cmd="savedownloads">Save</button>
+      <input class="dir" id="ndir" placeholder="Custom downloads folder (full path)" value="{downloads_val}" aria-label="Custom downloads folder"/>
+      <button class="btn small save" id="ndir-save">Save</button>
+      <button class="btn small" id="ndir-clear">Use system default</button>
     </div>
     <div class="hint">Applied to new tabs immediately; each jar saves into the same folder.</div>
   </div>
@@ -109,10 +109,37 @@ input.dir::placeholder { color:#566070; }
 <script>
 {ident}
 JarBrowser.bind(document);
+// The generic data-cmd binder only forwards data-* attributes, so the old
+// Save button sent `savedownloads` with NO dir — which RESET the setting to
+// the OS default while toasting "Downloads folder saved".
+(function () {{
+  var input = document.getElementById('ndir');
+  function save(v) {{ JarBrowser.send({{ cmd: 'savedownloads', dir: v }}); }}
+  var b = document.getElementById('ndir-save');
+  if (b) b.addEventListener('click', function (e) {{
+    e.stopImmediatePropagation();
+    save((input && input.value || '').trim());
+  }});
+  var c = document.getElementById('ndir-clear');
+  if (c) c.addEventListener('click', function (e) {{
+    e.stopImmediatePropagation();
+    if (input) input.value = '';
+    save('');
+  }});
+  if (input) input.addEventListener('keydown', function (e) {{
+    if (e.key === 'Enter') {{ e.preventDefault(); save((input.value || '').trim()); }}
+  }});
+}})();
 </script></body></html>"#,
         shell = ui::shell_dark("Settings — JarBrowser", accent, extra)
             .replace("VARACC", accent),
-        bdir = ui::esc(&app.exe_dir.to_string_lossy()),
+        bdir = ui::esc(&app.jars_dir.to_string_lossy()),
+        jars_note = if app.jars_is_fallback {
+            "This folder is read-only for your user (a system-wide install), so jars live in the data root instead — everything still works."
+                .to_string()
+        } else {
+            "To move the whole installation: quit JarBrowser, move the folder (with every jar exe in it), launch JarBrowser from the new location — jars re-appear automatically.".to_string()
+        },
         ddir = ui::esc(&downloads_show),
         downloads_val = ui::esc(downloads),
         chips = chips,

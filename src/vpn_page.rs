@@ -34,22 +34,31 @@ pub fn vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     // a second one — the dock showed "1.5 KB/s/s" until the first tick)
     let speed = crate::vpn::stats::bytes_h(stats.speed);
 
-    // config picker: one row per saved config, the active one highlighted
+    // config picker: one row per saved config, the active one highlighted.
+    // Rows are addressed by their full `name:server:port` key (data-key) and
+    // labelled from the parsed config — splitting the key on ':' truncated
+    // every name that contains a colon ("US: New York" -> "US").
     let mut rows = String::new();
     for (key, raw) in &saved {
-        let label = key.split(':').next().unwrap_or("config");
-        let hint = crate::vpn::parse_config(raw)
+        let parsed = crate::vpn::parse_config(raw).ok();
+        let label = parsed
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "config".into());
+        let hint = parsed
+            .as_ref()
             .map(|c| format!("{} · {}:{}", c.kind_str(), c.server, c.port))
             .unwrap_or_default();
-        let on = st.as_ref().map(|s| s.name == label).unwrap_or(false);
+        let on = st.as_ref().map(|s| s.key == *key).unwrap_or(false);
         rows.push_str(&format!(
-            r#"<button class="pick{on}" data-cmd="vpnconnectsaved" data-name="{l}" title="{h}">
+            r#"<button class="pick{on}" data-cmd="vpnconnectsaved" data-key="{k}" title="{h}">
   <span class="p-dot{on}"></span>
   <span class="p-name">{l}</span>
   <span class="p-hint">{h}</span>
 </button>"#,
             on = if on { " on" } else { "" },
-            l = ui::esc(label),
+            k = ui::esc(key),
+            l = ui::esc(&label),
             h = ui::esc(&hint),
         ));
     }
@@ -93,6 +102,7 @@ html,body { height:100%; }
 .dbtn.disc:hover { border-color:#4b2321; background:#1d1113; }
 .dbtn:disabled { opacity:.4; cursor:default; pointer-events:none; }
 .err { color:#ef6b62; font-size:.74rem; padding:0 14px 6px; }
+.spark { width:110px; height:22px; color:var(--jb); flex-shrink:0; }
 "#;
 
     let err_html = error
@@ -107,6 +117,7 @@ html,body { height:100%; }
     <span class="meta">{name}{sep}{kind}</span>
     <span class="grow"></span>
     <span class="stats">
+      <svg id="v-spark" class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"></svg>
       <span><b id="v-ping">{ping}</b></span>
       <span><b id="v-speed">{speed}</b>/s</span>
       <span><b id="v-up">{up}</b></span>
@@ -125,16 +136,35 @@ html,body { height:100%; }
 {ident}
 JarBrowser.bind(document);
 (function () {{
+  // 1 Hz speed history -> a tiny sparkline (last 60 samples)
+  var HIST = [], MAXH = 60;
+  var f = function (b) {{
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    return (b / 1048576).toFixed(2) + ' MB';
+  }};
+  function spark() {{
+    var el = document.getElementById('v-spark');
+    if (!el) return;
+    if (!HIST.length) {{ el.innerHTML = ''; return; }}
+    var max = 1;
+    for (var i = 0; i < HIST.length; i++) if (HIST[i] > max) max = HIST[i];
+    var pts = [];
+    for (var j = 0; j < HIST.length; j++) {{
+      var x = (MAXH > 1 ? j / (MAXH - 1) : 0) * 120;
+      var y = 28 - (HIST[j] / max) * 26 - 1;
+      pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+    }}
+    el.innerHTML = '<polyline points="' + pts.join(' ') + '" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+  }}
   window.VpnUI = {{
     push: function (st) {{
       if (!st) return;
+      HIST.push(st.stats.speed || 0);
+      if (HIST.length > MAXH) HIST.shift();
+      spark();
       var set = function (id, v) {{
         var el = document.getElementById(id); if (el) el.textContent = v;
-      }};
-      var f = function (b) {{
-        if (b < 1024) return b + ' B';
-        if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
-        return (b / 1048576).toFixed(2) + ' MB';
       }};
       set('v-ping', st.stats.ping_ms ? st.stats.ping_ms + ' ms' : '—');
       set('v-speed', f(st.stats.speed));

@@ -2,6 +2,10 @@
 
 > Read this file FIRST, end to end. It is the map, the rules, and the checklist
 > that keeps this project buildable and releasable after every hand-off.
+>
+> **Start with `history.md`'s newest entry** — it says what the previous session
+> actually changed, and the "Hand-off notes" at the bottom of this file say
+> what is still open.
 
 ## What this project is
 
@@ -26,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.4.82 | **The hardening release** — 82 fixes + 4 features. The launcher's VPN manager was entirely dead (innerHTML never runs scripts), every VPN state change rebuilt every tab, keyboard shortcuts were dead while a page had focus, the .deb could not create jars (read-only /usr/bin), a hostile page could drive privileged IPC, VLESS domain targets used the wrong address-type bytes, WireGuard could never pass its own probe and leaked a pump thread per connection, VPN stats were always zero. New: traffic sparkline, per-config details + copy link, most-visited tiles, accent-aware contrast. See history.md for the numbered list. |
 | 3.10.1 | **Polish & artwork**: owner-made launcher logo + EN/ZH/RU banners in the README (FA keeps its old banner per the owner; banners as ~240KB progressive JPEG, text verified crisp), dump-test theme-leak fix (dark variants wrote theme=dark into the sandbox profile — light pages rendered dark on the NEXT run; restore light after rendering), history day-header glass veil (`--bg-veil` token in both shells), webkit blur prefix + card press state, civil-date unit tests, duplicate vault CSS rule removed |
 | 3.10.0 | **The browsing release**: VPN **subscriptions** (`vpnsub` — fetch (through the tunnel when up) + base64/plain decode + import with dedupe, `vpn_sub_url` in settings), VLESS/Trojan **ws transport** (RFC6455 client codec in `vpn/ws.rs`, masked frames, ping/pong, close=EOF; E2E vless-ws roundtrip), a tiny async **HTTP(S) client** (`vpn/httpget.rs` — Content-Length/chunked/EOF bodies, redirects, via-SOCKS; also powers suggestions), **per-jar history** (`history.json`, Ctrl+H + toolbar clock + newtab button, day-grouped page, clear), **dark mode per jar** (theme in config.json, moon/sun in toolbar, themed tokens in both shells), **omnibox suggestions** (debounced `suggest` IPC; history + engine autocomplete; the DROPDOWN renders in the active tab webview because the chrome strip is 96px and clips), fresh-jar reload embedded in the page (`reload_launcher(fresh)`) + a 2s shelf watcher so the launcher lists new jars without focus, tab close-button hover centering (display:flex not block) |
 
@@ -163,6 +168,71 @@ because it does:
   `docs/brands/`, regenerated via the dump+agent-browser pipeline).
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
+
+## New invariants since v4.4.82
+
+- **Scripts assigned to `innerHTML` never execute.** The launcher renders the
+  VPN / Settings sections by injecting a whole page document into a host div;
+  everything the section's own `<script>` defined was dead (Connect & save, sub
+  import, auto-connect, `VpnUI.push`, `SubDone`). Use
+  `ui::section_payload` + `ui::inject_section_js`: scoped CSS, script-free
+  markup, then re-create each script as a real `<script>` element. The
+  `launcher_full.html` dump page goes through that exact path so the UI matrix
+  catches regressions.
+- **Injected CSS must be scoped.** A section stylesheet carries `body`,
+  `:root`, `.card`, `.btn`, `.empty` — uns scoped it restyles the shelf.
+  `ui::scope_css(css, "#sec-vpn")` prefixes every top-level selector (html /
+  body / :root collapse onto the scope; at-rules pass through).
+- **Internal-page replies go to the TAB webview**, never the chrome strip
+  (`Win::page_wv`). The strip is 96px tall and has none of the page DOM —
+  replying there made the vault's Show / Copy and the add-form error no-ops.
+- **Privileged tab IPC is origin-gated.** `USER_JS` is injected into every tab,
+  so any website can post IPC. Only internal pages (`tab.url` empty) may run
+  vault / cookie / history / VPN / settings commands; the password pipeline
+  derives the host from the TAB's url, never from the payload.
+- **Rebuild tabs only when the proxy endpoint changes.** `VpnChanged` fires on
+  the proxy flip (connected ↔ not), and `rebuild_all_tabs` skips windows whose
+  `tabs_proxy` already matches. Rebuilding on `connecting` / `error` reloaded
+  every page for nothing.
+- **Tab webview ids are explicit** (`with_id`, `NEXT_TAB_ID`): wry's default id
+  is the container HWND / WebView pointer, which the OS recycles, so a queued
+  event from a destroyed tab could land on a new one.
+- **The tab strip patches nodes in place** (`render()` in `chrome_page`) and
+  `sync_tabs` skips identical payloads — a rebuild between mousedown and
+  mouseup swallows the click.
+- **Keyboard shortcuts are forwarded from the page** (`hotkey` IPC in
+  `USER_JS` → `tab_msg`). The chrome strip owns the real handlers but focus
+  lives in the tab webview; the forwarder must not steal keys from a focused
+  input / textarea.
+- **VLESS address types are 1 = IPv4, 2 = DOMAIN, 3 = IPv6.** The E2E server in
+  `tests/vpn_e2e.rs` now speaks the real codes — keep them in sync.
+- **`security=none` is plaintext** (`tls: None`); `security=reality` is refused
+  at parse time (it needs a uTLS-style ClientHello).
+- **`allowInsecure` is parsed as a flag** (`1|true|yes|on`, plus the `insecure=`
+  alias) — `v != "0"` silently disabled verification for `=false`.
+- **The tunnel handle and the inbound share ONE `Arc<Stats>`**; a second block
+  made every number the UI showed stay at zero.
+- **A failed connect must stop the inbound** (`inbound.stop()`); setting the
+  handle's shutdown flag does nothing to the listener's own flag.
+- **WireGuard**: the pump thread exits when `shared.closed` is set, `WgStream`
+  has a `Drop`, `poll_read` loops instead of returning an empty EOF, the up
+  queue is capped (256 KB) with backpressure, and `poll_shutdown` only closes
+  the write half.
+- **DNS in async code uses `tokio::net::lookup_host`** (`outbound::resolve`) —
+  blocking `getaddrinfo` on a 2-worker runtime froze every tunnel.
+- **Jars live in `app.jars_dir`**, not `app.exe_dir`: the launcher's own folder
+  when writable, else `<root>/browsers` (read-only installs such as the .deb in
+  /usr/bin), or `settings.browsers_dir` when set.
+- **Windows cannot rewrite a running exe's resources**: launcher self-recolor
+  records `settings.launcher_icon_color` and `apply_pending_launcher_icon`
+  stamps it at startup. The resource-update handle is closed by an RAII guard
+  so an error path can never leave the exe locked (which used to cost the jar
+  its family marker).
+- **`build.rs` pins the resource language to 0x0409** — otherwise rc.exe uses
+  the build host's LANGID and `swap_icon` adds a second group icon instead of
+  replacing it.
+- **The WebView2 loader DLL is installed atomically and validated by content**
+  (two jars starting at once could `LoadLibrary` a half-written file).
 
 ## New invariants since v3.10.0
 
@@ -347,6 +417,22 @@ because it does:
     The VPN page matrix: connect/disconnect IPC msgs, VpnUI.push renders
     ping/speed/uptime/tx, zero console errors.
 
+## Versioning (the owner's standing rule)
+
+The version number is **computed from the work**, not chosen:
+
+- **every bug fix → `+0.0.1`** (the patch counter; no carry — 12 fixes in a
+  release means the patch is 12);
+- **every added feature → `+0.1.0`**;
+- **when the owner says "add 1 version" / "make it N" → the major becomes N**
+  (v4 was requested on 2026-12-05; the release that shipped it is 4.4.82 =
+  4 + 4 features + 82 fixes).
+
+Keep the arithmetic reproducible: `history.md` numbers every fix in the
+release, and the count in the entry header must equal the patch number. Bump
+`Cargo.toml` (build.rs derives the Windows file version from it), the README's
+`.deb` filename in all four language sections, and the footer version string.
+
 ## RELEASE PROTOCOL (non-negotiable, every commit → every version)
 
 The user's standing rule: **every time you commit a change, the version on
@@ -362,29 +448,37 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 4. Watch CI (`build-release` workflow: Windows MSVC job + Debian-12
    container .deb job). **Do not report done until both jobs are green.**
 5. The tag triggers the release: CI attaches `JarBrowser.exe` +
-   `jarbrowser_X.Y.Z-1_amd64.deb`. Then polish the release with
-   `scripts/release_vXXX.py` (edit: title + notes + upload screenshots).
-   Notes MUST list: what's new, what's fixed, quality (tests/clippy/CI).
+   `jarbrowser_X.Y.Z-1_amd64.deb` and generates default notes (the workflow
+   fails when the tag and `Cargo.toml` disagree). Then polish it with
+   `gh release edit vX.Y.Z --title ... --notes-file ...`. Notes MUST list:
+   what's new, what's fixed, quality (tests / clippy / CI / UI matrix).
 6. **Update `history.md` in the same commit**: one entry per release, under
    `## vX.Y.Z — title`, listing everything done in that release (features,
    fixes, quality). Newest first. This is part of the user's standing
    instructions: the file must be updated *exactly like AI_PROMPT.md* every
    time — a release that doesn't appear in history.md is not done.
-7. Copy the two artifacts to `/home/z/my-project/download/` and keep them
-   in sync with the release (delete stale-version files there).
+7. Keep the README's four language sections in sync: the `.deb` filename, the
+   version footer and the "what's new" teaser all name the version.
 8. If a fix lands without a new tag, it doesn't exist to users — treat
    every user-visible change as a version bump.
 
 ## Build & run
 
 ```bash
-source scripts/env.sh                  # IN-REPO env: cargo + webkit sysroot vars
-cargo test                            # 52 green on Linux (48 unit + 4 E2E)
-cargo clippy --release --all-targets  # 0 warnings
-cargo build --release                 # Linux binary (webkit2gtk-4.1-dev; sysroot
-                                       # at linux-root/sysroot, PKG_CONFIG_PATH there)
-JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump        # render all pages for UI tests
+# deps: libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev pkg-config (Debian 12+)
+cargo test                            # 70 unit + 4 E2E green
+cargo clippy --release --all-targets  # 0 warnings (Linux AND windows-gnu)
+cargo build --release
+JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump   # render every page for UI tests
+node scripts/ui_matrix.mjs /tmp/pages              # 88 checks, needs `npm i playwright`
+node scripts/screenshots.mjs /tmp/pages /tmp/raw   # then: python3 scripts/screenshots.py
+# Windows type-check without a Windows box:
+rustup target add x86_64-pc-windows-gnu
+cargo check --target x86_64-pc-windows-gnu --all-targets   # needs mingw-w64 for aws-lc-sys
 ```
+
+`scripts/env.sh` is optional and portable (`JARBROWSER_SYSROOT`); a plain
+`apt install` of the webkit dev packages is enough on Debian/Ubuntu.
 
 If the sandbox was recycled: rustup (user-level, no root) + the sysroot
 (`apt-cache depends --recurse libwebkit2gtk-4.1-dev` → `apt-get download`
@@ -399,13 +493,14 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 
 ## Where things live
 
-- `dist/JarBrowser.exe` + `dist/jarbrowser` — deliverables
-- `dist_deb/out/*.deb` — the .deb deliverable
+- CI artifacts: `dist/JarBrowser.exe` (Windows job) and
+  `dist_deb/jarbrowser_<ver>-1_amd64.deb` (Debian job), both attached to the
+  release
 - `docs/*.png` — screenshots (keep them current per release)
 - `scripts/` — all build/test/release scripts (persisted, re-runnable)
 - `linux-root/sysroot` — GTK/WebKit sysroot for the Linux build (LOCAL only,
   never a deliverable; it is gitignored)
-- `/home/z/my-project/download/` — what the user actually receives
+- GitHub Releases — what the user actually receives
 
 ## When you add a feature
 
@@ -441,54 +536,44 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 - History page: date-range jump, per-day collapse, "most visited" view
   (per-jar history + Ctrl+H + toolbar clock shipped in 3.10.0).
 
-## Hand-off notes from the v3.10.0 session (read this second)
+## Hand-off notes from the v4.4.82 session (read this second)
 
-**What this session did** (context: continuing on the v3.9.4 sandbox):
+**What this session did** (context: continuing on the v3.10.1 tree):
 
-1. VPN subscriptions end-to-end: `vpn/httpget.rs` (hand-rolled async
-   HTTP(S) client with chunked/EOF/redirect handling), `vpn/subscription.rs`
-   (base64/plain sub decode), `VpnService::import_subscription` (dedupe by
-   name:server:port), the launcher VPN section's Subscription card
-   (`vpnsub` IPC, runs on the VPN runtime, replies via
-   `UserEvent::SubImported`), `vpn_sub_url` remembered in settings.json.
-2. VLESS/Trojan `type=ws` support: `vpn/ws.rs` is a full RFC6455 client
-   codec (masked writes, deframed reads, ping->queued pong, close=EOF,
-   fragmentation-transparent). E2E test `vless_ws_dial_and_roundtrip`
-   covers upgrade -> framed vless -> echo. grpc still rejected at parse
-   time with a clear message.
-3. Per-jar history (history.json, Ctrl+H + toolbar clock + newtab quick
-   button, day-grouped searchable page, two-step clear) recorded on every
-   finished page load next to site_touch.
-4. Dark mode per jar: `theme` in config.json, themed tokens across both
-   shells, moon/sun toolbar button, newtab aurora, per-jar memory.
-5. Omnibox suggestions: debounced `suggest` IPC -> history matches
-   instantly + engine autocomplete (fetched via httpget, through the
-   tunnel when up) -> overlay rendered in the ACTIVE TAB webview (see the
-   96px invariant), arrow-key navigation via `sugsel`.
-6. Launcher always-current: `reload_launcher(fresh)` embeds the
-   celebration in the document + the poll thread fingerprints the shelf
-   every ~2s and fires `ShelfChanged` — a new jar shows up without any
-   focus event. This closes the user-reported "generated jar never
-   appeared in the launcher list" bug class for good.
-7. Tab close-button hover square is centered now (display:flex — the old
-   display:block switch killed the flex centering).
+1. Read every file, ran four independent deep reviews (main/lib, UI, VPN
+   engine, platform/build) and verified each claim before fixing. 82 fixes +
+   4 features; see `history.md` for the numbered list.
+2. The two findings that mattered most were *silent feature deaths*, not
+   crashes: the launcher's whole VPN manager (innerHTML never runs scripts)
+   and every keyboard shortcut (focus lives in the tab, handlers in the
+   chrome strip). Both are now covered by the UI matrix
+   (`launcher_full.html` + the hotkey checks).
+3. Security: privileged tab IPC is origin-gated, the vault host comes from
+   the tab's URL, `allowInsecure=false` no longer disables verification,
+   https→http sub redirects are refused, `vpn.json` is 0600.
+4. VPN correctness: VLESS address types, plaintext `security=none`, shared
+   stats, neutral probe target (WireGuard can finally connect), no leaked
+   threads/listeners, WS mask panic, empty-frame EOF, chunk-size cap, async
+   DNS, handshake timeouts, exact config keys.
+5. Packaging: jars fall back to `<root>/browsers` when the exe dir is
+   read-only (the .deb works again), correct `.deb` Depends, CI version guard,
+   Windows resource language + RAII handle guard, atomic loader install.
 
 **What the next AI should look at first:**
 
-- `launcher_vpn` section's UI is getting long — a "config details" expand
-  per row (show parsed server/port/kind/transport) would be nice.
-- REALITY (security=reality) vless links parse but WILL NOT connect
-  (needs a uTLS-style fingerprinted ClientHello — a big lift). VMess
-  protocol dialing is still unimplemented (clear error); ss:// is
-  rejected at parse. Sub imports count these as skipped.
-- The suggest dropdown currently renders only in the ACTIVE tab; if the
-  user switches tabs mid-typing the overlay stays in the hidden tab
-  (harmless — next keystroke re-renders). A per-window "which webview
-  owns the overlay" tracker would polish it.
-- The ideas backlog above is all still valid; `duptab` on internal pages
-  still no-ops (needs the same title-based restore rebuild_all_tabs uses).
-- The UI matrix lives in the SANDBOX at
-  `/home/z/my-project/scripts/ui_matrix.sh` — recreate from history.md's
-  v3.10.0 entry if the sandbox was recycled. It needs the page dump + an
-  `window.ipc` stub; every check asserts IPC-count == 1 (regression for
-  the double-bind class) and zero console errors. 56 checks as of 3.10.0.
+- **VMess dialing is still unimplemented** (the parser + ws transport exist;
+  `dial()` returns a clear error). `ss://` is rejected at parse time. REALITY
+  is now refused at parse time with a message.
+- **UDP / QUIC through the tunnel** is not supported (SOCKS5 UDP_ASSOCIATE is
+  refused); HTTP/3 falls back to TCP.
+- **WireGuard DNS resolves out-of-tunnel** (the `DNS =` field is parsed and
+  unused). A resolver inside the tunnel would need a UDP path.
+- **The probe measures a CONNECT round-trip only**; throughput comes from the
+  1 Hz counters (which is why the sparkline is honest).
+- **History / site stats are still written on the UI thread** per navigation
+  (a few ms; fine today, a background writer would be the next step).
+- The UI matrix (`scripts/ui_matrix.mjs`) and the screenshot pipeline
+  (`scripts/screenshots.mjs` + `.py`) are in the repo now — re-run both after
+  any UI change and refresh `docs/brands/`.
+- The ideas backlog above is still valid (bookmarks, per-tab VPN, kill-switch,
+  split tunneling, light-theme chrome, per-jar favicons).

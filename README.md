@@ -16,7 +16,10 @@
 
 `Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
 
-**🆕 v3.10 — the browsing release:** VPN **subscriptions** (paste your sub URL, every config imports; `type=ws` links finally dial), a real **History page** (`Ctrl+H`, per-jar, searchable), **dark mode** for every jar's pages (moon in the toolbar), omnibox **search suggestions** (history + engine autocomplete), and the launcher now shows a fresh jar the instant it's sealed. Fresh artwork throughout: a neon-glass launcher logo and per-language banners. [Release notes →](../../releases/latest)
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="Download JarBrowser.exe"/></a>
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="Download the .deb"/></a>
+
+**🆕 v4 — the hardening release:** the launcher's VPN manager actually works again (its scripts were silently dead), every jar page stops reloading twice per connect, keyboard shortcuts work while a page has focus, VLESS domain targets finally dial against real servers, WireGuard configs connect and stop leaking threads, the **.deb install can create jars again**, and a hostile web page can no longer touch your vault, cookies, history or VPN. Plus: **traffic sparkline**, **per-config details**, **most-visited tiles** on the start page, and an accent-aware palette. [Full release notes →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
@@ -117,6 +120,13 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 </td></tr>
 </table>
 
+## 🎯 Who is it for?
+
+- **Many accounts, one machine** — five clients, five logins, zero cookie bleed. Each jar is a sealed identity.
+- **QA / frontend work** — a clean profile per test run, created in one click, deleted with its data.
+- **Privacy without a VM** — no containers, no admin rights, nothing installed system-wide. Only the jars you open see the network; the VPN routes *only* JarBrowser windows.
+- **People who like small, honest tools** — ~3 MB, no telemetry, no account, one binary you can read the source of in an afternoon.
+
 ## ✨ Highlights
 
 - 🫙 **Self-cloning browsers** — a new jar is the binary copying itself with a trailing marker; the marker is how jars recognize family. One exe → a whole shelf of isolated browsers.
@@ -130,14 +140,17 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 - ⬇️ **Downloads land where you chose** — one configured folder for every jar, completion toasts.
 - 🪶 **Tiny & static** — ~3 MB exe, ~1 MB deb. No installer; runs from any folder.
 - 🚪 **Closes when you close it** — no WebView ghost processes left in Task Manager; the last window shutting means the whole jar is gone from RAM.
-- 🧪 **Tested like it matters** — unit + E2E tests (WireGuard two-peer handshake, VLESS roundtrip, SOCKS5 chain) green in CI on both platforms.
+- 📈 **Live VPN telemetry** — ping, throughput, uptime, sent/received and a rolling traffic sparkline in both the dock and the launcher; every saved config can show its parsed server / transport / TLS details.
+- 🧭 **Most-visited tiles** on the start page — this jar's own top sites, one click away.
+- 🛡 **Hardened against the web** — a page can never touch your vault, cookies, history, downloads folder or VPN configs; those commands only answer internal pages.
+- 🧪 **Tested like it matters** — 70 unit + 4 E2E tests (WireGuard two-peer handshake, VLESS roundtrip incl. `type=ws`, SOCKS5 chain) and an 88-check headless UI matrix, all green in CI on both platforms.
 
 ## 📥 Install
 
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.4.82-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -154,13 +167,22 @@ C:\JarBrowser\
 
 Move any exe anywhere — a browser always reads its data from the fixed root, so nothing ever breaks. Deleting a jar from the launcher removes its exe **and** its profile folder.
 
+Installed from the `.deb`? The launcher lives in `/usr/bin`, which your user can't write to, so jars are created in `~/.local/share/jarbrowser/browsers` instead — the shelf works exactly the same, no `sudo` ever.
+
 ## 🤝 Join in — this project *wants* your vibe-code
 
 A lot of JarBrowser was **built by AI agents vibing with the codebase** — every feature above (tabs, vault, VPN, the launcher sections) started as a conversation, not a spec. If you've never contributed to a project before, this repo is a deliberately good place to lose that fear:
 
 - 🧠 Read **[`AI_PROMPT.md`](AI_PROMPT.md)** — the complete hand-off document: architecture, the release protocol, every hard-won rule. Written so *you* (or an AI working for you) can pick up any task cold.
 - 📜 Read **[`history.md`](history.md)** — every release since v0.1.0, one entry each. That's the whole story of this repo.
-- 🌱 Good first vibes: a jar-name generator, one more search engine, a nicer empty-state, one more VPN stat, translating another page. Open an issue saying what you'd love to see — the wish itself is a contribution.
+- 🌱 **Good first vibes** (each one is a real, self-contained task):
+  - add a search engine to `ENGINES` in `src/lib.rs` (one line + its autocomplete endpoint in `main.rs`);
+  - add a jar name word to `src/names.rs`;
+  - translate one internal page (the strings live in `src/ui.rs`);
+  - add one more stat to the VPN status card;
+  - write a unit test for something you found — the suite is fast and friendly.
+- 🧪 **Run it in 60 seconds:** `cargo test` · `JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump` · `node scripts/ui_matrix.mjs /tmp/pages` (needs `npm i playwright`). Every check asserts exact IPC counts and zero console errors, so your change can't silently break a click.
+- 💬 Open an issue saying what you'd love to see — the wish itself is a contribution.
 
 **Come vibe-code your jar into existence.** Issues, PRs, half-formed ideas — all welcome. There's room in this jar.
 
@@ -188,7 +210,9 @@ cargo build --release
 cargo test
 ```
 
-Rust 1.75+. On Windows the WebView2 loader DLL is embedded in the exe; on Linux the binary links against Debian 12's glibc, so the .deb installs on Debian 12 and newer. Every tag push runs the [build-release workflow](../../actions/workflows/build-release.yml): exe (MSVC) + .deb (Debian 12 container), both attached to the release.
+Rust 1.87+. On Windows the WebView2 loader DLL is embedded in the exe; on Linux the binary links against Debian 12's glibc, so the .deb installs on Debian 12 and newer. Every tag push runs the [build-release workflow](../../actions/workflows/build-release.yml): exe (MSVC) + .deb (Debian 12 container), both attached to the release.
+
+**Dev loop:** `scripts/env.sh` (optional build env), `scripts/ui_matrix.mjs` (headless UI matrix), `scripts/screenshots.mjs` + `scripts/screenshots.py` (regenerate the tour images from the page dumps).
 
 ## Privacy
 
@@ -210,11 +234,16 @@ MIT — do whatever, no warranty.
 <div dir="rtl" align="center">
 
 <a id="farsi"></a>
-<img src="docs/brands/logo-fa.png" alt="جَربِرَوزِر" width="720"/>
+<img src="docs/brands/banner-fa.jpg" alt="جَربِرَوزِر — یک فایل، بی‌نهایت مرورگر" width="880"/>
 
 # جَربِرَوزِر
 
 **یک فایل اجرایی. بی‌نهایت مرورگرِ ایزوله. وی‌پی‌ان داخلی. بدون نصب، بدون دسترسی ادمین.**
+
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_ویندوز-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="دانلود JarBrowser.exe"/></a>
+<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_لینوکس-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="دانلود deb"/></a>
+
+**🆕 v4 — ریلیزِ مقاوم‌سازی:** مدیر وی‌پی‌انِ لانچر دوباره کار می‌کنه (اسکریپت‌هاش بی‌صدا مرده بودن)، صفحه‌ها دیگه با هر اتصال دو بار ری‌لود نمی‌شن، شورت‌کات‌های کیبورد وقتی فوکوس روی صفحه‌ست هم کار می‌کنن، اتصال‌های VLESS با دامنه بالاخره وصل می‌شن، کانفیگ‌های WireGuard وصل می‌شن و دیگه نخ لو نمی‌کنن، **نصب .deb دوباره می‌تونه شیشه بسازه**، و یه صفحه‌ی وبِ مهاجم دیگه به خزانه، کوکی، هیستوری یا وی‌پی‌انِ تو دسترسی نداره. به‌علاوه: **نمودار ترافیک زنده**، **جزئیات هر کانفیگ**، **کاشی‌های پربازدید** توی صفحه‌ی شروع و پالتِ رنگی که خودش کنتراست رو رعایت می‌کنه.
 
 📞 **+98 999 960 295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
 
@@ -242,6 +271,7 @@ MIT — do whatever, no warranty.
 | **هیستوری مخصوصِ هر شیشه** — `Ctrl+H` هیستوری خودِ همین شیشه رو باز می‌کنه — گروه‌بندی روزانه، قابل جستجو، یه کلیک تا بازگشت. | <img src="docs/brands/shot-history.png" width="440"/> |
 | **دارک‌مود، برای هر شیشه** — ماهِ تولبار همه‌ی صفحه‌های داخلی رو به تم تیره‌ی آرورا می‌بره؛ هر شیشه انتخاب خودش رو یادش می‌مونه. | <img src="docs/brands/shot-newtab-dark.png" width="440"/> |
 | **تنظیماتِ واقعی** — پوشه‌ی مرورگرها، پوشه‌ی دانلودها، موتور جستجوی پیش‌فرض؛ مشترک بین همه‌ی شیشه‌های نصب. | <img src="docs/brands/shot-settings-launcher.png" width="440"/> |
+| **تله‌متری زنده‌ی وی‌پی‌ان** — پینگ، سرعت، آپ‌تایم، ارسال/دریافت و یه نمودار خطیِ ترافیک؛ هر کانفیگِ ذخیره‌شده جزئیاتِ پارس‌شده‌ش (سرور، ترنسپورت، TLS) رو نشون می‌ده. | <img src="docs/brands/shot-vpn-launcher.png" width="440"/> |
 
 ## ✨ چرا جذابه؟
 
@@ -251,16 +281,21 @@ MIT — do whatever, no warranty.
 - ⬇️ **دانلودها کجا می‌رن؟ جایی که خودت گفتی** — یه پوشه برای همه‌ی شیشه‌ها + اعلان پایان دانلود.
 - 🪶 **سبک و بدون نصب** — exe حدود ۳ مگابایت، deb حدود ۱ مگابایت؛ از هر پوشه‌ای اجرا می‌شه.
 - 🚪 **بستی یعنی بسته شد** — هیچ پروسه‌ی شبحِ WebView توی تسک‌منیجر نمی‌مونه؛ بسته‌شدن آخرین پنجره یعنی کل شیشه از رم پاک شد.
-- 🧪 **تست‌شده مثل اینکه مهمه** — تست‌های واحد + E2E (هندشیک دوطرفه‌ی WireGuard، رفت‌وبرگشت VLESS، زنجیره‌ی SOCKS5) توی CI هر دو پلتفرم سبزن.
+- 📈 **آمار زنده‌ی وی‌پی‌ان** — پینگ، سرعت، آپ‌تایم، ارسال/دریافت و نمودار خطیِ ترافیک، هم توی داک و هم توی لانچر؛ هر کانفیگ جزئیاتِ پارس‌شده‌ش رو نشون می‌ده.
+- 🧭 **کاشی‌های پربازدید** توی صفحه‌ی شروع — سایت‌های پراستفاده‌ی همین شیشه، با یه کلیک.
+- 🛡 **مقاوم در برابر وب** — یه صفحه‌ی وب هیچ‌وقت نمی‌تونه به خزانه، کوکی، هیستوری، پوشه‌ی دانلود یا کانفیگ‌های وی‌پی‌انِ تو دست بزنه؛ این دستورها فقط از صفحه‌های داخلی قبول می‌شن.
+- 🧪 **تست‌شده مثل اینکه مهمه** — ۷۰ تست واحد + ۴ تست E2E (هندشیک دوطرفه‌ی WireGuard، رفت‌وبرگشت VLESS حتی با `type=ws`، زنجیره‌ی SOCKS5) و یه ماتریسِ ۸۸تایی UI، همه سبز توی CI هر دو پلتفرم.
 
 ## 📥 نصب
 
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_4.4.82-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
+>
+> از `.deb` نصب کردی؟ لانچر توی `/usr/bin` زندگی می‌کنه که کاربرت اجازه‌ی نوشتن نداره؛ شیشه‌ها خودکار توی `~/.local/share/jarbrowser/browsers` ساخته می‌شن — قفسه دقیقاً مثل قبل کار می‌کنه، بدون `sudo`.
 
 ## 🤝 بیا شریک بشی — این پروژه دنبال vibe-code توئه
 
@@ -268,7 +303,14 @@ MIT — do whatever, no warranty.
 
 - 🧠 **[AI_PROMPT.md](AI_PROMPT.md)** رو بخون — سند کاملِ تحویل پروژه: معماری، پروتکل ریلیز، و همه‌ی قواعد سخت‌گیرانه. طوری نوشته شده که *تو* (یا هوش‌مصنوعی که برات کار می‌کنه) بتونی سرِ سرد هر کاری رو بگیری.
 - 📜 **[`history.md`](history.md)** رو بخون — همه‌ی ریلیزها از v0.1.0 تا امروز، دونه‌دونه؛ کل داستان این ریپو.
-- 🌱 وایب‌های اولِ خوب: تولیدکننده‌ی اسم شیشه‌ها، یه موتور جستجوی دیگه، یه حالت خالیِ قشنگ‌تر، یه آمار جدید برای وی‌پی‌ان، ترجمه‌ی یه صفحه‌ی دیگه. ایشو بزن و بگو چی دوست داری ببینی — حتی خودِ آرزو هم یه مشارکته.
+- 🌱 **وایب‌های اولِ خوب** (هر کدوم یه تسکِ واقعی و مستقله):
+  - یه موتور جستجو به `ENGINES` توی `src/lib.rs` اضافه کن (یه خط + اندپوینتِ autocomplete توی `main.rs`)؛
+  - یه کلمه‌ی جدید به اسمِ شیشه‌ها توی `src/names.rs` اضافه کن؛
+  - یه صفحه‌ی داخلی رو ترجمه کن (رشته‌ها توی `src/ui.rs` هستن)؛
+  - یه آمار جدید به کارتِ وضعیت وی‌پی‌ان اضافه کن؛
+  - برای چیزی که پیدا کردی یه تست واحد بنویس — سوئیت سریعه و مهربونه.
+- 🧪 **در ۶۰ ثانیه اجراش کن:** `cargo test` · `JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump` · `node scripts/ui_matrix.mjs /tmp/pages` (نیاز به `npm i playwright`). هر چک، تعداد دقیق پیام‌های IPC و صفر خطای کنسول رو assert می‌کنه، پس تغییرت نمی‌تونه بی‌صدا یه کلیک رو خراب کنه.
+- 💬 ایشو بزن و بگو چی دوست داری ببینی — حتی خودِ آرزو هم یه مشارکته.
 
 **بیا شیشه‌ی خودت رو با وایب‌کد خلق کن.** ایشو، PR، حتی ایده‌ی نصفه — همه خوش‌اومدن. توی این شیشه جا هست.
 
@@ -328,14 +370,17 @@ MIT — do whatever, no warranty.
 - ⬇️ **下载去你指定的地方**——全部罐子共用一个下载文件夹，完成时弹提示。
 - 🪶 **小巧免安装**——exe 约 3 MB，deb 约 1 MB，放哪都能跑。
 - 🚪 **关了就是关了**——任务管理器里不会残留 WebView 幽灵进程；最后一个窗口关掉，整个罐子就从内存里消失。
-- 🧪 **认真测试**——单元 + E2E（WireGuard 双端握手、VLESS 往返、SOCKS5 链）在双平台 CI 全绿。
+- 📈 **实时 VPN 遥测**——延迟、吞吐、在线时长、收发字节与滚动流量曲线（面板与启动器都有）；每条配置可展开查看解析后的服务器 / 传输 / TLS 细节。
+- 🧭 **起始页「常访站点」磁贴**——本罐子自己的高频站点，一键直达。
+- 🛡 **对网页加固**——任何网页都无法触碰你的密码库、cookie、历史、下载目录或 VPN 配置；这些命令只接受内部页面。
+- 🧪 **认真测试**——70 个单元 + 4 个 E2E（WireGuard 双端握手、VLESS 往返含 `type=ws`、SOCKS5 链）与 88 项无头 UI 矩阵，双平台 CI 全绿。
 
 ## 📥 安装
 
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_3.10.1-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.4.82-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -405,7 +450,10 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 - ⬇️ **Загрузки падают туда, куда вы сказали** — одна папка для всех банок + уведомления о завершении.
 - 🪶 **Крошечный, без установки** — exe ~3 МБ, deb ~1 МБ, запускается из любой папки.
 - 🚪 **Закрыл — закрылось** — фантомных WebView-процессов в диспетчере задач не остаётся; закрытие последнего окна выгружает банку из памяти целиком.
-- 🧪 **Тесты на серьёзках** — unit + E2E (двухсторонний WireGuard handshake, roundtrip VLESS, цепочка SOCKS5) зелёные в CI на обеих платформах.
+- 📈 **Живая телеметрия VPN** — пинг, скорость, аптайм, отправлено/получено и бегущий спарклайн трафика (и в доке, и в лаунчере); у каждой конфигурации можно раскрыть разобранные сервер / транспорт / TLS.
+- 🧭 **Плитки «часто посещаемых»** на стартовой странице — топ сайтов именно этой банки в один клик.
+- 🛡 **Защита от веба** — страница никогда не сможет тронуть ваше хранилище паролей, cookies, историю, папку загрузок или конфиги VPN: эти команды принимаются только от внутренних страниц.
+- 🧪 **Тесты на серьёзках** — 70 unit + 4 E2E (двухсторонний WireGuard handshake, roundtrip VLESS включая `type=ws`, цепочка SOCKS5) и headless UI-матрица из 88 проверок, всё зелёное в CI на обеих платформах.
 
 ## 📥 Установка
 
@@ -440,5 +488,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v3.10.1 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v4.4.82 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>

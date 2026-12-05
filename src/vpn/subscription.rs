@@ -14,7 +14,9 @@ use base64::Engine;
 /// Lines from a subscription body that might be configs, in body order.
 /// Supports both the base64-encoded and the plain-text flavor.
 pub fn parse_subscription(body: &str) -> Vec<String> {
-    let trimmed = body.trim();
+    // a UTF-8 BOM (some panels prepend one) made the base64 sniffer bail and
+    // the whole sub import zero configs
+    let trimmed = body.trim_start_matches('\u{feff}').trim();
     let text = match decode_sub_b64(trimmed) {
         Some(t) => t,
         None => trimmed.to_string(),
@@ -111,6 +113,12 @@ vmess://eyJ2IjoiMiIsInBzIjoiRml2ZSIsImFkZCI6ImZpdmUuZXhhbXBsZS5jb20iLCJwb3J0Ijoi
         let body = b64(LINKS).replace('+', "-").replace('/', "_").replace('=', "");
         let lines = parse_subscription(&body);
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn bom_prefixed_body_still_imports() {
+        let body = format!("\u{feff}{}", b64(LINKS));
+        assert_eq!(parse_subscription(&body).len(), 3);
     }
 
     #[test]

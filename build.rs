@@ -14,12 +14,19 @@ fn main() {
         if usable {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/icons/jar_default.ico");
+            // Pin the resource language to en-US: rc.exe otherwise stamps the
+            // icon with the BUILD HOST's LANGID, and swap_icon (which writes
+            // 0x0409) then ADDED a second group icon instead of replacing the
+            // original — the recolor silently did nothing on a non-en-US host.
+            res.set_language(0x0409);
             res.set("FileDescription", "JarBrowser - launcher & tabbed multi-profile browser");
             res.set("ProductName", "JarBrowser");
             res.set("OriginalFilename", "JarBrowser.exe");
             res.set("LegalCopyright", "");
-            res.set("FileVersion", "3.10.1.0");
-            res.set("ProductVersion", "3.10.1.0");
+            // derived from Cargo.toml so the two can never drift
+            let ver = format!("{}.0", env!("CARGO_PKG_VERSION"));
+            res.set("FileVersion", &ver);
+            res.set("ProductVersion", &ver);
             if let Err(e) = res.compile() {
                 println!("cargo:warning=resource compile failed: {}", e);
             }

@@ -20,6 +20,7 @@ pub mod vpn_page;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Marker appended to every JarBrowser family exe so the launcher can find
@@ -79,6 +80,12 @@ pub struct Settings {
     /// last imported VPN subscription URL (kept for one-click re-import)
     #[serde(default)]
     pub vpn_sub_url: String,
+    /// jar color the LAUNCHER's own exe icon should get on the next start.
+    /// Windows cannot rewrite the resources of a running exe (sharing
+    /// violation), so a self-recolor records it here and main.rs stamps it
+    /// before the window opens.
+    #[serde(default)]
+    pub launcher_icon_color: Option<usize>,
 }
 
 
@@ -201,6 +208,13 @@ pub struct InstanceInfo {
 pub struct App {
     pub exe_path: PathBuf,
     pub exe_dir: PathBuf,
+    /// Where jars live (created / scanned / renamed / deleted). Normally the
+    /// launcher's own folder; when that folder is read-only (the .deb installs
+    /// into /usr/bin, or a locked-down Windows dir) it falls back to
+    /// `<root>/browsers` so the shelf still works without admin rights.
+    pub jars_dir: PathBuf,
+    /// true when `jars_dir` is NOT the launcher's own folder
+    pub jars_is_fallback: bool,
     pub name: String,
     pub root: PathBuf,
     pub profile: PathBuf,
@@ -245,9 +259,16 @@ impl App {
         let wv2 = profile.join("wv2");
         let _ = fs::create_dir_all(&wv2);
 
-        let color = load_config(&exe_dir, &name)
+        // jar shelf folder: the launcher's own folder when it is writable,
+        // else <root>/browsers (read-only installs: .deb in /usr/bin, a
+        // locked-down C:\ folder). An explicit settings.browsers_dir wins.
+        let (jars_dir, jars_is_fallback) = resolve_jars_dir(&exe_dir, &root);
+
+        // a jar whose profile config was wiped must keep its registry color
+        // (a fresh random one made the card and the jar window disagree)
+        let color = load_config(&root, &name)
             .map(|c| c.color % 16)
-            .unwrap_or_else(random_color);
+            .unwrap_or_else(|| registry_color_or_new(&root, &name));
 
         // seed config on first run so colors stay stable
         if !config_path(&root, &name).exists() {
@@ -262,6 +283,8 @@ impl App {
         App {
             exe_path: exe,
             exe_dir,
+            jars_dir,
+            jars_is_fallback,
             is_launcher: name.eq_ignore_ascii_case("JarBrowser"),
             name,
             root,
@@ -482,7 +505,7 @@ impl App {
 
 // ---------------------------------------------------------------- instances (exe scanning / creation)
 
-/// Every family exe in `app.exe_dir`, self included, sorted by name.
+/// Every family exe in `app.jars_dir`, self included, sorted by name.
 pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     let mut out: Vec<InstanceInfo> = Vec::new();
     // self first (even if its own marker check fails, e.g. first run)
@@ -496,7 +519,7 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     // one registry read for the whole scan (was per-entry: n re-reads of
     // instances.json per launcher refresh)
     let reg = app.registry();
-    if let Ok(rd) = fs::read_dir(&app.exe_dir) {
+    if let Ok(rd) = fs::read_dir(&app.jars_dir) {
         for e in rd.flatten() {
             let path = e.path();
             let is_family = path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("exe")) == Some(true)
@@ -532,10 +555,12 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     out
 }
 
-/// A cheap fingerprint of the jar shelf (names + colors + mtime of the exe
-/// dir), so the launcher only reloads when something actually changed —
-/// focusing an unchanged window must NOT wipe the DOM (first-click-eaten
-/// bug) for nothing.
+/// A cheap fingerprint of the jar shelf (names + colors + mtime of the jars
+/// dir + each jar's profile badge files), so the launcher only reloads when
+/// something actually changed — focusing an unchanged window must NOT wipe
+/// the DOM (first-click-eaten bug) for nothing. The profile files are part
+/// of the fingerprint because the card badges (logins / sites) come from
+/// them: saving a password in a jar must refresh its card.
 pub fn shelf_signature(app: &App) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -544,8 +569,20 @@ pub fn shelf_signature(app: &App) -> u64 {
         i.name.hash(&mut h);
         i.color.hash(&mut h);
         i.created.hash(&mut h);
+        // badge sources: passwords.json + sites.json (size + mtime only)
+        for f in ["passwords.json", "sites.json"] {
+            if let Ok(m) = fs::metadata(i.data_dir.join(f)) {
+                m.len().hash(&mut h);
+                if let Ok(t) = m.modified() {
+                    if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                        d.as_secs().hash(&mut h);
+                        d.subsec_nanos().hash(&mut h);
+                    }
+                }
+            }
+        }
     }
-    if let Ok(rd) = fs::read_dir(&app.exe_dir) {
+    if let Ok(rd) = fs::read_dir(&app.jars_dir) {
         for e in rd.flatten() {
             if let Ok(m) = e.metadata() {
                 if let Ok(t) = m.modified() {
@@ -574,12 +611,15 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
         None => pick_shelf_color(app),
     };
 
-    let target = exe_file(&app.exe_dir, &name);
+    let target = exe_file(&app.jars_dir, &name);
     if target.exists() {
         return Err(format!("An exe named \"{}\" already exists here.", name));
     }
     if let Err(e) = copy_self(app, &target) {
-        return Err(format!("Could not write {}.exe: {}", name, e));
+        // a half-written exe would make every later attempt with this name
+        // fail with "already exists" — clean it up
+        let _ = fs::remove_file(&target);
+        return Err(format!("Could not write {}: {}", name, e));
     }
 
     // data dir + registry
@@ -612,16 +652,18 @@ pub fn delete_instance(app: &App, name: &str) -> Result<(), String> {
     if name.eq_ignore_ascii_case(&app.name) {
         return Err("The launcher cannot delete itself.".into());
     }
-    let exe = exe_file(&app.exe_dir, name);
+    let exe = exe_file(&app.jars_dir, name);
     if !exe.exists() {
         return Err(format!("\"{}\" not found.", name));
     }
     fs::remove_file(&exe).map_err(|e| format!("Could not delete the exe: {}", e))?;
+    // drop the registry entry FIRST: a failing data-folder wipe used to leave
+    // a ghost entry behind (the jar stayed listed, recolorable but missing)
+    app.remove_registry(name);
     let data = app.root.join("profiles").join(name);
     if data.exists() {
         fs::remove_dir_all(&data).map_err(|e| format!("Exe deleted, but data folder failed: {}", e))?;
     }
-    app.remove_registry(name);
     app.log(&format!("deleted instance {}", name));
     Ok(())
 }
@@ -655,17 +697,26 @@ pub fn rename_instance(
         return Err(format!("\"{}\" is already taken by another browser.", want));
     }
 
-    let old_exe = exe_file(&app.exe_dir, old);
+    let old_exe = exe_file(&app.jars_dir, old);
     if !old_exe.exists() {
         return Err(format!("\"{}\" not found.", old));
     }
-    let new_exe = exe_file(&app.exe_dir, &want);
+    // a leftover profile folder (deleted jar, hand-copied profile) must NEVER
+    // be silently wiped and inherited: that handed the renamed jar another
+    // jar's passwords and history
+    let old_data = app.root.join("profiles").join(old);
+    let new_data = app.root.join("profiles").join(&want);
+    if new_data.exists() && new_data != old_data && dir_has_entries(&new_data) {
+        return Err(format!(
+            "A data folder for \"{}\" already exists — move or delete it first.",
+            want
+        ));
+    }
+    let new_exe = exe_file(&app.jars_dir, &want);
     fs::rename(&old_exe, &new_exe)
         .map_err(|e| format!("Could not rename the exe: {}", e))?;
 
     // data folder: profiles/<old> -> profiles/<new>
-    let old_data = app.root.join("profiles").join(old);
-    let new_data = app.root.join("profiles").join(&want);
     if old_data.exists() {
         if new_data.exists() {
             let _ = fs::remove_dir_all(&new_data);
@@ -723,7 +774,19 @@ pub fn set_instance_color(
     // the launcher itself: stamp its own exe + own config (registry has no
     // entry for self) — its shelf card then shows the new color too
     if name.eq_ignore_ascii_case(&app.name) {
-        icon_swapper(&app.exe_path, c)?;
+        // the launcher recoloring ITSELF: on Windows the running exe is
+        // locked, so a failed icon swap must not fail the whole recolor —
+        // remember it and stamp on the next start
+        if let Err(e) = icon_swapper(&app.exe_path, c) {
+            let mut s = app.settings();
+            s.launcher_icon_color = Some(c);
+            app.settings_save(&s);
+            app.log(&format!("launcher icon deferred to next start: {}", e));
+        } else if app.settings().launcher_icon_color.is_some() {
+            let mut s = app.settings();
+            s.launcher_icon_color = None;
+            app.settings_save(&s);
+        }
         let _ = save_config(
             &app.root,
             &app.name,
@@ -733,7 +796,7 @@ pub fn set_instance_color(
         app.log(&format!("launcher recolored itself -> {}", c));
         return Ok(());
     }
-    let exe = exe_file(&app.exe_dir, name);
+    let exe = exe_file(&app.jars_dir, name);
     if !exe.exists() {
         return Err(format!("\"{}\" not found.", name));
     }
@@ -887,6 +950,12 @@ fn sanitize(stem: &str) -> String {
     }
 }
 
+/// true when `dir` contains at least one entry (an empty leftover folder is
+/// safe to reuse; one holding a profile is not).
+fn dir_has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir).map(|mut rd| rd.next().is_some()).unwrap_or(false)
+}
+
 #[cfg(windows)]
 fn fallback_root() -> PathBuf {
     let la = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
@@ -915,33 +984,72 @@ fn fallback_root() -> PathBuf {
     base.join("jarbrowser")
 }
 
-#[cfg(windows)]
+/// true when `dir` exists (creating it if needed) AND a file can be written
+/// in it — the WRITE is the test: an existing-but-read-only C:\JarBrowser (or
+/// /usr/bin from the .deb) must not be treated as usable.
 fn ensure_writable_dir(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(".write-probe");
-    // the WRITE is the test: an existing-but-read-only C:\JarBrowser must
-    // fall back to %LOCALAPPDATA% (the old `|| dir.is_dir()` defeated that)
+    let probe = dir.join(format!(".write-probe-{}", std::process::id()));
     let ok = fs::write(&probe, b"t").is_ok();
     let _ = fs::remove_file(&probe);
     ok
+}
+
+/// Where jars live. Order: an explicit `settings.browsers_dir`, then the
+/// launcher's own folder (the historical layout), then `<root>/browsers`.
+/// Returns (dir, is_fallback).
+fn resolve_jars_dir(exe_dir: &Path, root: &Path) -> (PathBuf, bool) {
+    if let Some(dir) = read_json::<Settings>(&root.join("settings.json"))
+        .map(|s| s.browsers_dir)
+        .filter(|d| !d.trim().is_empty())
+    {
+        let p = PathBuf::from(dir.trim());
+        if ensure_writable_dir(&p) {
+            return (p, false);
+        }
+    }
+    if ensure_writable_dir(exe_dir) {
+        return (exe_dir.to_path_buf(), false);
+    }
+    let p = root.join("browsers");
+    let _ = fs::create_dir_all(&p);
+    (p, true)
+}
+
+/// color for `name` from instances.json, minting + persisting a fresh one when
+/// the registry has no entry yet.
+fn registry_color_or_new(root: &Path, name: &str) -> usize {
+    let p = root.join("instances.json");
+    let mut reg: serde_json::Map<String, serde_json::Value> = fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(c) = reg
+        .get(name)
+        .and_then(|v| v.get("color"))
+        .and_then(|c| c.as_u64())
+    {
+        return (c % 16) as usize;
+    }
+    let c = random_color();
+    reg.insert(name.into(), serde_json::json!({ "color": c, "created": now() }));
+    let _ = write_json_atomic(&p, &reg);
+    c
 }
 
 fn config_path(root: &Path, name: &str) -> PathBuf {
     root.join("profiles").join(name).join("config.json")
 }
 
-fn load_config(_exe_dir: &Path, name: &str) -> Option<Config> {
-    // reads from the fixed root (config is per profile, not per exe location).
-    // ROOT_DIR is "" on Linux — probing it would read profiles/ relative to
-    // whatever the CWD happens to be; skip straight to the real root there.
-    if !ROOT_DIR.is_empty() {
-        if let Some(c) = read_json(&config_path(&PathBuf::from(ROOT_DIR), name)) {
-            return Some(c);
-        }
-    }
-    read_json(&config_path(&fallback_root(), name))
+fn load_config(root: &Path, name: &str) -> Option<Config> {
+    // Always the RESOLVED data root. Probing the fixed C:\JarBrowser first
+    // (the old behavior) made a jar whose root fell back to %LOCALAPPDATA%
+    // read a stale C: config while every write went to the fallback — engine
+    // and theme changes silently reverted.
+    read_json(&config_path(root, name))
 }
 
 fn save_config(root: &Path, name: &str, c: &Config, merge: bool) -> std::io::Result<()> {
@@ -971,11 +1079,24 @@ fn read_json<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
 }
 
 fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
-    let tmp = p.with_extension("tmp");
+    // unique temp name: instances.json has concurrent writers (the shelf
+    // watcher thread, background create/recolor, the UI thread) and a shared
+    // fixed ".tmp" could interleave into a truncated file — a corrupt
+    // instances.json silently re-randomizes every jar's color.
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = p.with_extension(format!("tmp{}-{}", std::process::id(), n));
     let j = serde_json::to_string_pretty(v)
         .map_err(std::io::Error::other)?;
-    fs::write(&tmp, j)?;
-    fs::rename(&tmp, p)
+    if let Err(e) = fs::write(&tmp, j) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn marker_present(path: &Path) -> bool {
@@ -1291,6 +1412,60 @@ mod tests {
         let jar3 = App::init(exe_file(&app.exe_dir, "Kestrel9"));
         assert_eq!(jar3.color, 0);
         assert_eq!(jar3.engine(), "duckduckgo", "recolor must keep the engine");
+    }
+
+    #[test]
+    fn jars_folder_falls_back_when_the_exe_dir_is_read_only() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_root("jars-fallback-test");
+        // a read-only "install" folder (like /usr/bin from the .deb): jars
+        // must land in <root>/browsers instead of failing with EACCES
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+        let lp = install.join("JarBrowser");
+        fs::write(&lp, MARKER).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&install, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let app = App::init(lp);
+        #[cfg(unix)]
+        {
+            assert!(app.jars_is_fallback, "a read-only exe dir must fall back");
+            assert_eq!(app.jars_dir, dir.join("browsers"));
+            let inst = create_instance(&app, Some("Fallback1"), Some(2)).unwrap();
+            assert!(inst.exe_path.exists(), "jar must be created in the fallback dir");
+            assert!(list_instances(&app).iter().any(|i| i.name == "Fallback1"));
+            // restore write perms so the temp dir can be cleaned up
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = fs::set_permissions(&install, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(app.jars_dir.exists());
+        }
+    }
+
+    #[test]
+    fn rename_refuses_to_inherit_a_foreign_profile() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_root("rename-guard-test");
+        let lp = dir.join("JarBrowser");
+        fs::write(&lp, MARKER).unwrap();
+        let app = App::init(lp);
+        let noop = |_p: &Path, _c: usize| -> Result<(), String> { Ok(()) };
+        create_instance(&app, Some("Alpha1"), Some(1)).unwrap();
+        // a leftover profile folder for the target name (deleted jar, hand copy)
+        let foreign = app.root.join("profiles").join("Beta2");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join("passwords.json"), b"[]").unwrap();
+        let err = rename_instance(&app, "Alpha1", "Beta2", &noop).unwrap_err();
+        assert!(err.contains("data folder"), "{}", err);
+        // the foreign profile must still be there, untouched
+        assert!(foreign.join("passwords.json").exists());
+        // and the original jar is still listed under its old name
+        assert!(list_instances(&app).iter().any(|i| i.name == "Alpha1"));
     }
 
     #[test]

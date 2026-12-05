@@ -66,6 +66,8 @@ pub struct VpnStatus {
     pub state: String, // "off" | "connecting" | "connected" | "error"
     pub name: String,
     pub kind: String,
+    /// `name:server:port` fingerprint of the live config (rows match on this)
+    pub key: String,
     pub stats: StatsSnap,
     pub error: String,
 }

@@ -136,7 +136,9 @@ async fn socks_e2e_roundtrip() {
     // our inbound with cfg = socks5://127.0.0.1:<upstream_port>
     let cfg: Config = parse_config(&format!("socks5://127.0.0.1:{}#test-upstream", upstream_port)).unwrap();
     let rt = tokio::runtime::Handle::current();
-    let inbound = Inbound::start_on(&rt, 0, cfg).await.unwrap();
+    let inbound = Inbound::start_on(&rt, 0, cfg, std::sync::Arc::new(jarbrowser_lib::vpn::Stats::default()))
+        .await
+        .unwrap();
     let port = inbound.port;
 
     let payload = b"jarbrowser-vpn-e2e-ping-0123456789";
@@ -249,9 +251,16 @@ async fn vless_ws_dial_and_roundtrip() {
                         // IPv4: 4 raw octets
                         format!("{}.{}.{}.{}", req[22], req[23], req[24], req[25])
                     }
-                    3 => {
+                    2 => {
+                        // domain (VLESS ATYP 2 — the client's old code sent 3)
                         let host_len = req[22] as usize;
                         String::from_utf8_lossy(&req[23..23 + host_len]).into_owned()
+                    }
+                    3 => {
+                        // IPv6: 16 raw octets
+                        let mut o = [0u8; 16];
+                        o.copy_from_slice(&req[22..38]);
+                        std::net::Ipv6Addr::from(o).to_string()
                     }
                     _ => return,
                 };
@@ -353,12 +362,17 @@ async fn vless_dial_and_roundtrip() {
                         if c.read_exact(&mut a).await.is_err() { return; }
                         format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3])
                     }
-                    3 => {
+                    2 => {
                         let mut l = [0u8; 1];
                         if c.read_exact(&mut l).await.is_err() { return; }
                         let mut n = vec![0u8; l[0] as usize];
                         if c.read_exact(&mut n).await.is_err() { return; }
                         String::from_utf8_lossy(&n).into_owned()
+                    }
+                    3 => {
+                        let mut a = [0u8; 16];
+                        if c.read_exact(&mut a).await.is_err() { return; }
+                        std::net::Ipv6Addr::from(a).to_string()
                     }
                     _ => return,
                 };

@@ -1,7 +1,9 @@
 [package]
 name = "jarbrowser"
-version = "3.10.1"
+version = "4.4.82"
 edition = "2021"
+# `is_multiple_of` on integers (1.87) is used in main.rs / vpn/config.rs
+rust-version = "1.87"
 description = "JarBrowser - a launcher + tabbed multi-profile browser for Windows"
 license = "MIT"
 
@@ -24,7 +26,6 @@ webpki-roots = "1.0.12"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
 boringtun = "0.7.1"
 tokio-rustls = "0.26.6"
-socket2 = "0.6.5"
 sha2 = "0.10"
 
 # GUI stack: Windows (WebView2) and Linux (WebKitGTK) both build the full UI.
@@ -39,6 +40,10 @@ aes-gcm = "0.10"
 windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
+    # ShellExecuteW (open folder). This used to compile only because wry/tao
+    # happen to enable the feature on the same windows crate version — one
+    # dependency bump away from an E0432 on the Windows build.
+    "Win32_UI_Shell",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
 ] }

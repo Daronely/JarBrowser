@@ -20,10 +20,10 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Test (unit tests)
-        run: cargo test --release --target x86_64-pc-windows-msvc
+        run: cargo test --release --locked --target x86_64-pc-windows-msvc
 
       - name: Build
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
 
       - name: Package (append instance marker)
         shell: pwsh
@@ -48,6 +48,9 @@ jobs:
         with:
           files: dist/JarBrowser.exe
           fail_on_unmatched_files: true
+          # a release must never ship with an empty body; the polished notes
+          # are written afterwards with `gh release edit`
+          generate_release_notes: true
 
   linux-debian:
     # Build INSIDE Debian 12 (bookworm) so the binary links against bookworm's
@@ -73,14 +76,22 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Test (unit tests)
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Package .deb
         run: |
-          V=${GITHUB_REF_NAME#v}
+          # the version comes from Cargo.toml, and on a tag it MUST match the
+          # tag — otherwise a v3.10.2 tag shipped a .deb labeled 3.10.2 whose
+          # binary reported 3.10.1, and a workflow_dispatch on main produced
+          # "Version: main", which dpkg-deb rejects
+          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $V"
+            exit 1
+          fi
           R="dist_deb/jarbrowser_${V}"
           mkdir -p "$R/DEBIAN" "$R/usr/bin" "$R/usr/share/applications" \
                    "$R/usr/share/icons/hicolor/scalable/apps"
@@ -124,7 +135,7 @@ jobs:
           Section: web
           Priority: optional
           Architecture: amd64
-          Depends: libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-0, libgtk-3-0t64 | libgtk-3-0
+          Depends: libwebkit2gtk-4.1-0, libjavascriptcoregtk-4.1-0, libsoup-3.0-0, libgtk-3-0t64 | libgtk-3-0
           Maintainer: Daronely <daronely@users.noreply.github.com>
           Description: Launcher + tabbed multi-profile browser (each jar isolated)
            JarBrowser copies its own binary into sibling executables — each with a
@@ -158,3 +169,4 @@ jobs:
         with:
           files: dist_deb/*.deb
           fail_on_unmatched_files: true
+          generate_release_notes: true

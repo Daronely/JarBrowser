@@ -6,7 +6,6 @@
 //! WireGuard engine.
 
 use crate::vpn::config::{Config, ConfigKind, TlsConf, Transport};
-use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
 pub mod wg;
@@ -27,6 +26,32 @@ pub struct Target {
 }
 
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// every handshake read is bounded: a peer that accepts and then says
+/// nothing must not park a task + socket forever
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Resolve `host:port` without blocking a runtime worker. The old
+/// `std::net::ToSocketAddrs` call runs a blocking getaddrinfo inside an async
+/// fn — on the 2-worker VPN runtime two slow lookups froze every tunnel.
+pub(crate) async fn resolve(host: &str, port: u16) -> Result<std::net::SocketAddr, DialError> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(std::net::SocketAddr::new(ip, port));
+    }
+    let mut it = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("resolve {}: {}", host, e))?;
+    it.next().ok_or_else(|| format!("no address for {}", host))
+}
+
+/// SOCKS5/VLESS/Trojan address fields carry a one-byte length: a host longer
+/// than 255 bytes used to be silently truncated (`as u8`), desyncing the
+/// whole stream.
+fn check_host_len(host: &str) -> Result<(), DialError> {
+    if host.is_empty() || host.len() > 255 {
+        return Err(format!("target host length {} is out of range", host.len()));
+    }
+    Ok(())
+}
 
 /// Async dial through whatever the config says.
 pub async fn dial(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
@@ -47,23 +72,23 @@ pub async fn dial(cfg: &Config, target: &Target) -> Result<VpnStream, DialError>
 async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let addr = (cfg.server.as_str(), cfg.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}: {}", cfg.server, e))?
-        .next()
-        .ok_or("no address for proxy")?;
+    let addr = resolve(&cfg.server, cfg.port).await?;
     let mut s = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
         .await
         .map_err(|_| "proxy connect timeout".to_string())?
         .map_err(|e| format!("proxy connect: {}", e))?;
     let _ = s.set_nodelay(true);
+    check_host_len(&target.host)?;
 
     // greeting: no-auth (plus user/pass if configured)
     let has_auth = !cfg.user.is_empty();
     let greet: &[u8] = if has_auth { &[5, 2, 0, 2] } else { &[5, 1, 0] };
     s.write_all(greet).await.map_err(|e| e.to_string())?;
     let mut r = [0u8; 2];
-    s.read_exact(&mut r).await.map_err(|e| e.to_string())?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut r))
+        .await
+        .map_err(|_| "proxy greeting timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     if r[0] != 5 {
         return Err("not a SOCKS5 proxy".into());
     }
@@ -76,7 +101,10 @@ async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
         auth.extend_from_slice(cfg.password.as_bytes());
         s.write_all(&auth).await.map_err(|e| e.to_string())?;
         let mut ar = [0u8; 2];
-        s.read_exact(&mut ar).await.map_err(|e| e.to_string())?;
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut ar))
+            .await
+            .map_err(|_| "proxy auth timeout".to_string())?
+            .map_err(|e| e.to_string())?;
         if ar[1] != 0 {
             return Err("proxy auth failed".into());
         }
@@ -92,7 +120,10 @@ async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
     req.extend_from_slice(&target.port.to_be_bytes());
     s.write_all(&req).await.map_err(|e| e.to_string())?;
     let mut head = [0u8; 4];
-    s.read_exact(&mut head).await.map_err(|e| e.to_string())?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut head))
+        .await
+        .map_err(|_| "proxy reply timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     if head[1] != 0 {
         return Err(format!("proxy refused target: status {}", head[1]));
     }
@@ -120,11 +151,7 @@ async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
 
 /// plain TCP connect to the config's server (the no-TLS carrier path)
 async fn tcp_connect(cfg: &Config) -> Result<tokio::net::TcpStream, DialError> {
-    let addr = (cfg.server.as_str(), cfg.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}: {}", cfg.server, e))?
-        .next()
-        .ok_or("no address for server")?;
+    let addr = resolve(&cfg.server, cfg.port).await?;
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
         .await
         .map_err(|_| "server connect timeout".to_string())?
@@ -152,11 +179,7 @@ async fn tls_connect(
     cfg: &Config,
     tls: &TlsConf,
 ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, DialError> {
-    let addr = (cfg.server.as_str(), cfg.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}: {}", cfg.server, e))?
-        .next()
-        .ok_or("no address for server")?;
+    let addr = resolve(&cfg.server, cfg.port).await?;
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
         .await
         .map_err(|_| "server connect timeout".to_string())?
@@ -225,10 +248,23 @@ mod danger {
             Ok(HandshakeSignatureValid::assertion())
         }
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            // the full default set: with only three schemes advertised, the
+            // ClientHello offered no RSA-PSS / P-384 and most TLS 1.3 servers
+            // (RSA certs) refused the "insecure" path outright
             vec![
                 SignatureScheme::RSA_PKCS1_SHA256,
+                SignatureScheme::RSA_PKCS1_SHA384,
+                SignatureScheme::RSA_PKCS1_SHA512,
                 SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                SignatureScheme::ECDSA_NISTP521_SHA512,
+                SignatureScheme::RSA_PSS_SHA256,
+                SignatureScheme::RSA_PSS_SHA384,
+                SignatureScheme::RSA_PSS_SHA512,
                 SignatureScheme::ED25519,
+                SignatureScheme::ED448,
+                SignatureScheme::RSA_PKCS1_SHA1,
+                SignatureScheme::ECDSA_SHA1_Legacy,
             ]
         }
     }
@@ -265,6 +301,18 @@ fn trojan_request(password: &str, target: &Target) -> Vec<u8> {
     req
 }
 
+/// The VLESS/Trojan address-type codes, exposed for the unit tests.
+#[cfg(test)]
+pub(crate) fn vless_atyp_for(host: &str) -> u8 {
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        1
+    } else if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        3
+    } else {
+        2
+    }
+}
+
 async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::AsyncWriteExt;
 
@@ -272,6 +320,7 @@ async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
     if cfg.tls.is_none() {
         return Err("trojan without tls".into());
     }
+    check_host_len(&target.host)?;
     let mut s = carrier(cfg).await?;
     let req = trojan_request(&cfg.password, target);
     s.write_all(&req).await.map_err(|e| e.to_string())?;
@@ -284,6 +333,7 @@ async fn dial_trojan(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
 async fn dial_vless(cfg: &Config, target: &Target) -> Result<VpnStream, DialError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    check_host_len(&target.host)?;
     let mut s: Box<dyn Stream> = carrier(cfg).await?;
 
     // VLESS request: ver(1) uuid(16) addonLen(1) cmd(1) port(2) addrType(1)
@@ -295,35 +345,52 @@ async fn dial_vless(cfg: &Config, target: &Target) -> Result<VpnStream, DialErro
     req.push(0); // no addons
     req.push(1); // TCP
     req.extend_from_slice(&target.port.to_be_bytes());
+    // Address types per the VLESS spec: 1 = IPv4, 2 = DOMAIN, 3 = IPv6.
+    // (The old code pushed 2 for IPv6 and 3 for domain — every domain target,
+    // i.e. almost every real connection, was malformed and desynced the
+    // stream against a real Xray server.)
     if let Ok(v) = target.host.parse::<std::net::Ipv4Addr>() {
-        req.push(1); // ipv4
+        req.push(1);
         req.extend_from_slice(&v.octets());
     } else if let Ok(v) = target.host.parse::<std::net::Ipv6Addr>() {
-        req.push(2); // ipv6
+        req.push(3);
         req.extend_from_slice(&v.octets());
     } else {
-        req.push(3); // domain
+        req.push(2);
         req.push(target.host.len() as u8);
         req.extend_from_slice(target.host.as_bytes());
     }
     s.write_all(&req).await.map_err(|e| e.to_string())?;
 
-    // VLESS response is exactly 2 bytes (ver + addonLen) — read them so they
-    // don't leak into the browser's stream.
+    // VLESS response: ver(1) + addonLen(1) + addons. Read the header AND the
+    // addons so neither leaks into the browser's stream (the old code read
+    // exactly 2 bytes and let any addons corrupt the first payload bytes).
     let mut hdr = [0u8; 2];
-    s.read_exact(&mut hdr)
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut hdr))
         .await
+        .map_err(|_| "vless reply timeout".to_string())?
         .map_err(|e| format!("vless reply: {}", e))?;
+    if hdr[1] > 0 {
+        let mut addons = vec![0u8; hdr[1] as usize];
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut addons))
+            .await
+            .map_err(|_| "vless addons timeout".to_string())?
+            .map_err(|e| format!("vless addons: {}", e))?;
+    }
     Ok(s)
 }
 
-/// vless uuid string -> 16 bytes
+/// vless uuid string -> 16 bytes. A malformed uuid used to slice the string
+/// at fixed byte offsets (panic on a multibyte char) or silently produce an
+/// all-zero uuid, which then failed auth with no diagnostic.
 fn uuid_bytes(u: &str) -> [u8; 16] {
     let clean: String = u.chars().filter(|c| *c != '-').collect();
     let mut out = [0u8; 16];
-    if clean.len() == 32 {
+    if clean.len() == 32 && clean.is_ascii() {
+        let b = clean.as_bytes();
         for (i, o) in out.iter_mut().enumerate() {
-            *o = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16).unwrap_or(0);
+            *o = u8::from_str_radix(std::str::from_utf8(&b[i * 2..i * 2 + 2]).unwrap_or(""), 16)
+                .unwrap_or(0);
         }
     }
     out
@@ -349,6 +416,28 @@ mod tests {
         let req4 = trojan_request("p", &Target { host: "1.2.3.4".into(), port: 80 });
         assert_eq!(req4[59], 1);
         assert_eq!(&req4[60..64], &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn vless_address_types_match_the_spec() {
+        // 1 = IPv4, 2 = domain, 3 = IPv6 (the client used to send 2 for IPv6
+        // and 3 for domain, which desynced every domain connection)
+        assert_eq!(vless_atyp_for("1.2.3.4"), 1);
+        assert_eq!(vless_atyp_for("example.com"), 2);
+        assert_eq!(vless_atyp_for("::1"), 3);
+    }
+
+    #[test]
+    fn uuid_parsing_is_total() {
+        assert_eq!(
+            uuid_bytes("11111111-2222-3333-4444-555555555555")[0],
+            0x11
+        );
+        // multibyte garbage must not panic
+        let _ = uuid_bytes("éééééééééééééééé");
+        // over-long host is refused instead of silently truncated
+        assert!(check_host_len(&"a".repeat(300)).is_err());
+        assert!(check_host_len("example.com").is_ok());
     }
 }
 

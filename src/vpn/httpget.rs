@@ -8,7 +8,6 @@
 //! sub URL that is only reachable *through* the VPN still imports.
 
 use std::future::Future;
-use std::net::ToSocketAddrs;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -41,8 +40,11 @@ fn parse_url(url: &str) -> Result<Url, String> {
         "http" => false,
         other => return Err(format!("unsupported scheme \"{}\"", other)),
     };
-    // split host[:port] from the path at the first '/' (or end)
-    let (hostport, target) = match rest.find('/') {
+    // split host[:port] from the path at the first '/' — or at '?' when the
+    // URL has no path at all ("https://sub?token=x" used to lose the token
+    // and request "/")
+    let cut = rest.find('/').or_else(|| rest.find('?'));
+    let (hostport, target) = match cut {
         Some(i) => (&rest[..i], rest[i..].to_string()),
         None => (rest, "/".to_string()),
     };
@@ -68,6 +70,11 @@ fn parse_url(url: &str) -> Result<Url, String> {
             }
             None => (hostport.to_string(), if https { 443 } else { 80 }),
         }
+    };
+    let target = if target.starts_with('/') {
+        target
+    } else {
+        format!("/{}", target)
     };
     Ok(Url { https, host, port, target })
 }
@@ -104,9 +111,13 @@ fn http_get_inner(url: String, socks: Option<u16>) -> Pin<Box<dyn Future<Output 
                     } else {
                         u.host.clone()
                     };
-                    if loc.starts_with("http://") || loc.starts_with("https://") {
+                    if loc.starts_with("https://") || (loc.starts_with("http://") && !u.https) {
                         current = loc;
                         continue;
+                    } else if loc.starts_with("http://") && u.https {
+                        // never silently downgrade a subscription fetch to
+                        // plaintext: the token in the URL would leak
+                        return Err("refusing an https -> http redirect".into());
                     } else if loc.starts_with('/') {
                         current = format!("{}://{}{}", scheme, host_hdr, loc);
                         continue;
@@ -116,7 +127,8 @@ fn http_get_inner(url: String, socks: Option<u16>) -> Pin<Box<dyn Future<Output 
             if !(200..300).contains(&status) {
                 return Err(format!("HTTP {} from {}", status, u.host));
             }
-            return String::from_utf8(body).map_err(|_| "response is not valid UTF-8".into());
+            // lossy: a sub with one stray byte must still import, not fail
+            return Ok(String::from_utf8_lossy(&body).into_owned());
         }
         Err("too many redirects".into())
     })
@@ -131,11 +143,7 @@ fn header(headers: &[(String, String)], name: &str) -> Option<String> {
 
 /// Plain TCP or TLS connect to the URL's host:port.
 async fn direct_dial(u: &Url) -> Result<BoxStream, String> {
-    let addr = (u.host.as_str(), u.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}: {}", u.host, e))?
-        .next()
-        .ok_or("no address for host")?;
+    let addr = crate::vpn::outbound::resolve(&u.host, u.port).await?;
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(addr))
         .await
         .map_err(|_| format!("connect {}:{} timed out", u.host, u.port))?
@@ -162,6 +170,9 @@ async fn socks_dial(u: &Url, socks_port: u16) -> Result<BoxStream, String> {
     s.read_exact(&mut r).await.map_err(|e| e.to_string())?;
     if r[1] != 0 {
         return Err("vpn inbound refused the connection".into());
+    }
+    if u.host.len() > 255 {
+        return Err("host too long for SOCKS5".into());
     }
     let mut req = Vec::with_capacity(7 + u.host.len());
     req.extend_from_slice(&[5, 1, 0, 3, u.host.len() as u8]);
@@ -306,6 +317,12 @@ pub async fn read_response<R: tokio::io::AsyncRead + Unpin>(
             let sz_txt = String::from_utf8_lossy(&line[..line.len() - 2]).into_owned();
             let sz = usize::from_str_radix(sz_txt.trim().split(';').next().unwrap_or("0"), 16)
                 .map_err(|_| format!("bad chunk size \"{}\"", sz_txt.trim()))?;
+            // cap BEFORE allocating: `read!(sz)` used to vec![0; sz] straight
+            // from an attacker-controlled hex field (ffffffff = 4 GB, or a
+            // capacity-overflow panic)
+            if sz > MAX_BODY {
+                return Err("chunk larger than the body cap".into());
+            }
             if sz == 0 {
                 // trailing CRLF (may include trailers) — best effort read
                 let _ = read!(2);
@@ -425,6 +442,18 @@ mod tests {
         assert!(lines[0].starts_with("vless://"));
     }
 
+    #[tokio::test]
+    async fn oversized_chunk_is_rejected_before_allocating() {
+        let raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n";
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = server.write_all(raw.as_bytes()).await;
+        });
+        let r = read_response(&mut client).await;
+        assert!(r.is_err(), "a hostile chunk size must be refused");
+    }
+
     #[test]
     fn url_parsing() {
         let u = parse_url("https://arc.example.com/sub/djMsMTkz").unwrap();
@@ -438,6 +467,12 @@ mod tests {
         assert_eq!(u2.target, "/q?x=1");
         let u3 = parse_url("https://example.com").unwrap();
         assert_eq!(u3.target, "/");
+        // a query with no path must survive (sub tokens live there)
+        let u4 = parse_url("https://panel.example/sub?token=abc").unwrap();
+        assert_eq!(u4.host, "panel.example");
+        assert_eq!(u4.target, "/sub?token=abc");
+        let u5 = parse_url("https://panel.example?token=abc").unwrap();
+        assert_eq!(u5.target, "/?token=abc");
         assert!(parse_url("ftp://example.com").is_err());
         assert!(parse_url("example.com/no-scheme").is_err());
     }

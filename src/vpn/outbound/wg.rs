@@ -118,6 +118,10 @@ pub struct WgStream {
     inner: Arc<Shared>,
 }
 
+/// Cap for the browser->tunnel queue. `poll_write` used to accept every byte
+/// into an unbounded VecDeque, so a slow peer grew it without limit.
+const UP_CAP: usize = 256 * 1024;
+
 struct Shared {
     /// browser -> pump (plaintext app bytes)
     up: Mutex<VecDeque<Vec<u8>>>,
@@ -125,7 +129,12 @@ struct Shared {
     down: Mutex<VecDeque<Vec<u8>>>,
     down_waker: Mutex<Option<Waker>>,
     up_waker: Mutex<Option<Waker>>,
+    /// both directions are done (EOF for the reader, error for the writer)
     closed: AtomicBool,
+    /// the writer half was shut down (FIN) — the read side must keep working
+    /// until the peer actually closes, otherwise a half-close killed the
+    /// response direction mid-download
+    write_closed: AtomicBool,
     /// connect error, if any
     error: Mutex<String>,
 }
@@ -141,6 +150,9 @@ impl Shared {
             w.wake();
         }
     }
+    fn up_queued(&self) -> usize {
+        self.up.lock().unwrap().iter().map(|v| v.len()).sum()
+    }
 }
 
 impl tokio::io::AsyncRead for WgStream {
@@ -150,58 +162,84 @@ impl tokio::io::AsyncRead for WgStream {
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let s = &*self.inner;
-        {
-            let mut q = s.down.lock().unwrap();
-            if let Some(front) = q.front() {
-                let n = front.len().min(buf.remaining());
-                buf.put_slice(&front[..n]);
-                if n == front.len() {
-                    q.pop_front();
-                } else {
-                    let rest = front[n..].to_vec();
-                    q.pop_front();
-                    q.push_front(rest);
+        loop {
+            {
+                let mut q = s.down.lock().unwrap();
+                if let Some(front) = q.front() {
+                    let n = front.len().min(buf.remaining());
+                    buf.put_slice(&front[..n]);
+                    if n == front.len() {
+                        q.pop_front();
+                    } else {
+                        let rest = front[n..].to_vec();
+                        q.pop_front();
+                        q.push_front(rest);
+                    }
+                    return Poll::Ready(Ok(()));
                 }
-                return Poll::Ready(Ok(()));
             }
-        }
-        if s.closed.load(Ordering::Relaxed) {
-            return Poll::Ready(Ok(())); // EOF
-        }
-        // register waker + re-check (avoid missed wake)
-        *s.down_waker.lock().unwrap() = Some(cx.waker().clone());
-        {
-            let q = s.down.lock().unwrap();
-            if q.is_empty() && !self.inner.closed.load(Ordering::Relaxed) {
+            if s.closed.load(Ordering::Relaxed) {
+                return Poll::Ready(Ok(())); // EOF
+            }
+            // register the waker, then re-check: data that arrived in the
+            // window (before the waker was stored) must be DELIVERED. Falling
+            // through to Ready with an empty buffer reported a spurious EOF
+            // and tore the connection down mid-download.
+            *s.down_waker.lock().unwrap() = Some(cx.waker().clone());
+            if s.down.lock().unwrap().is_empty() && !s.closed.load(Ordering::Relaxed) {
                 return Poll::Pending;
             }
+            s.down_waker.lock().unwrap().take();
+            // something changed — loop and deliver it (or the EOF)
         }
-        s.down_waker.lock().unwrap().take();
-        Poll::Ready(Ok(()))
     }
 }
 
 impl tokio::io::AsyncWrite for WgStream {
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let s = &*self.inner;
-        if s.closed.load(Ordering::Relaxed) {
+        if s.closed.load(Ordering::Relaxed) || s.write_closed.load(Ordering::Relaxed) {
             return Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "tunnel closed")));
         }
-        s.up.lock().unwrap().push_back(buf.to_vec());
-        s.wake_up();
+        let mut q = s.up.lock().unwrap();
+        let queued: usize = q.iter().map(|v| v.len()).sum();
+        if queued > 0 && queued + buf.len() > UP_CAP {
+            // backpressure: wait until the pump drained the queue
+            drop(q);
+            *s.up_waker.lock().unwrap() = Some(cx.waker().clone());
+            if s.up_queued() > UP_CAP / 2 {
+                return Poll::Pending;
+            }
+            s.up_waker.lock().unwrap().take();
+            q = s.up.lock().unwrap();
+        }
+        q.push_back(buf.to_vec());
+        drop(q);
         Poll::Ready(Ok(buf.len()))
     }
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.inner.closed.store(true, Ordering::Relaxed);
+        // only the WRITE half: the read side must keep delivering until the
+        // peer closes (copy_bidirectional shuts down one direction at a time)
+        self.inner.write_closed.store(true, Ordering::Relaxed);
         self.inner.wake_up();
         Poll::Ready(Ok(()))
+    }
+}
+
+impl Drop for WgStream {
+    fn drop(&mut self) {
+        // the pump thread must not outlive the stream: without this every WG
+        // connection leaked a thread + UDP socket spinning at ~333 wakeups/s
+        self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.wake_down();
+        self.inner.wake_up();
     }
 }
 
@@ -214,6 +252,7 @@ pub async fn dial(cfg: &Config, target: &Target) -> Result<VpnStream, DialError>
         down_waker: Mutex::new(None),
         up_waker: Mutex::new(None),
         closed: AtomicBool::new(false),
+        write_closed: AtomicBool::new(false),
         error: Mutex::new(String::new()),
     });
     let q = DeviceQueue::new(TUN_MTU);
@@ -250,9 +289,14 @@ pub async fn dial(cfg: &Config, target: &Target) -> Result<VpnStream, DialError>
             return Err("tunnel closed before connect".into());
         }
         if Instant::now() > deadline {
+            // tell the pump to stop — otherwise the thread kept running
+            shared.closed.store(true, Ordering::Relaxed);
+            shared.wake_down();
             return Err("tunnel connect timeout".into());
         }
-        std::thread::sleep(Duration::from_millis(25));
+        // async sleep: `std::thread::sleep` here blocked one of the two VPN
+        // runtime workers for up to 10s, freezing every other tunnel
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -315,7 +359,17 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
 
     // resolve the target host (DNS goes out-of-tunnel for the first connect;
     // the browser normally gives us IPs or names both fine)
-    let ip = resolve_host_sync(&target.host);
+    let ip = match resolve_host_sync(&target.host) {
+        Some(ip) => ip,
+        None => {
+            // the old fallback silently connected to 127.0.0.1 inside the
+            // tunnel, which looks like a working tunnel serving nothing
+            *shared.error.lock().unwrap() = format!("cannot resolve {}", target.host);
+            shared.closed.store(true, Ordering::Relaxed);
+            shared.wake_down();
+            return;
+        }
+    };
     {
         let cx = iface.context();
         let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
@@ -344,6 +398,20 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
     let mut handshake_tries = 0;
 
     'outer: loop {
+        // the stream was dropped / shut down: close the TCP socket (FIN) and
+        // let this thread actually exit
+        if shared.closed.load(Ordering::Relaxed) {
+            let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+            s.close();
+            let _ = iface.poll(last_now, &mut device, &mut sockets);
+            break 'outer;
+        }
+        if shared.write_closed.load(Ordering::Relaxed) {
+            let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
+            if s.is_active() {
+                s.close();
+            }
+        }
         // advance smoltcp clock from real elapsed time
         let elapsed_ms = wall.elapsed().as_millis() as i64;
         if elapsed_ms > 0 {
@@ -377,6 +445,11 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
 
         // 2. poll the iface: drives TCP + emits IP frames via TxToken
         let _ = iface.poll(now, &mut device, &mut sockets);
+        // the writer may be parked on backpressure — wake it once the queue
+        // drained below half the cap
+        if shared.up_queued() < UP_CAP / 2 {
+            shared.wake_up();
+        }
 
         // 3. socket -> browser (received data)
         {
@@ -395,13 +468,14 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
                 shared.down.lock().unwrap().push_back(vec![0xC2]);
                 shared.wake_down();
             }
-            if !s.is_active() && reported_connect {
+            if !s.is_active() && (reported_connect || shared.write_closed.load(Ordering::Relaxed)) {
                 shared.closed.store(true, Ordering::Relaxed);
                 shared.wake_down();
                 break 'outer;
             }
             if !s.is_active() && !reported_connect {
                 // SYN never completed
+                *shared.error.lock().unwrap() = "tunnel connect failed".into();
                 shared.closed.store(true, Ordering::Relaxed);
                 shared.wake_down();
                 break 'outer;
@@ -464,18 +538,19 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
     }
 }
 
-/// Synchronous DNS resolve for the connect step (runs once per connection).
-fn resolve_host_sync(host: &str) -> IpAddr {
+/// Synchronous DNS resolve for the connect step (runs once per connection,
+/// on the pump thread — never on a runtime worker). `None` = unresolvable;
+/// the caller MUST fail instead of silently dialling localhost.
+fn resolve_host_sync(host: &str) -> Option<IpAddr> {
     use std::net::ToSocketAddrs;
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return ip;
+        return Some(ip);
     }
     (host, 80)
         .to_socket_addrs()
         .ok()
         .and_then(|mut it| it.next())
         .map(|a| a.ip())
-        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
 }
 
 #[cfg(test)]
@@ -486,7 +561,9 @@ mod tests {
     fn resolves_loopback() {
         assert_eq!(
             resolve_host_sync("127.0.0.1"),
-            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+            Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
         );
+        // an unresolvable name must NOT silently become localhost
+        assert_eq!(resolve_host_sync("no-such-host.invalid"), None);
     }
 }

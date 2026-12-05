@@ -77,7 +77,7 @@ fn build_group(images: &[IcoImage]) -> Result<Vec<u8>, String> {
         g.push(im.height);
         g.push(0); // color count
         g.push(0); // reserved
-        g.extend_from_slice(&0u16.to_le_bytes()); // planes
+        g.extend_from_slice(&1u16.to_le_bytes()); // planes (1 — 0 makes some icon consumers reject the group)
         g.extend_from_slice(&32u16.to_le_bytes()); // bit count
         g.extend_from_slice(&size.to_le_bytes());
         g.extend_from_slice(&((i + 1) as u16).to_le_bytes()); // resource id
@@ -150,13 +150,19 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         // harmless bytes.
         let handle = BeginUpdateResourceW(PCWSTR(wide_path.as_ptr()), false)
             .map_err(|e| format!("BeginUpdateResource: {}", e))?;
+        // from here on the handle MUST be closed on every path: an early `?`
+        // used to leave the exe open (and locked) for the life of the
+        // process, so the MarkerGuard below could not re-append the family
+        // marker — the jar silently disappeared from the launcher.
+        let update = UpdateGuard(handle);
 
         let lang: u16 = 0x0409; // en-US
 
         for (i, img) in images.iter().enumerate() {
-            let id = PCWSTR((i + 1) as usize as *const u16);
+            // MAKEINTRESOURCE: the "name" is the numeric id in the low word
+            let id = PCWSTR((i + 1) as *const u16);
             UpdateResourceW(
-                handle,
+                update.0,
                 RT_ICON,
                 id,
                 lang,
@@ -168,8 +174,10 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
 
         let group = build_group(&images)?;
         UpdateResourceW(
-            handle,
+            update.0,
             RT_GROUP_ICON,
+            // MAKEINTRESOURCE(1) — resource id 1, not a string pointer
+            #[allow(clippy::manual_dangling_ptr)]
             PCWSTR(1usize as *const u16),
             lang,
             Some(group.as_ptr() as *const core::ffi::c_void),
@@ -180,12 +188,27 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         // commit the update. EndUpdateResourceW's second parameter is
         // fDiscard: TRUE throws the update away, FALSE writes it — the old
         // `true` silently discarded EVERY icon swap (recolor never landed).
-        EndUpdateResourceW(handle, false)
+        EndUpdateResourceW(update.0, false)
             .map_err(|e| format!("EndUpdateResource: {}", e))?;
+        std::mem::forget(update); // committed — do NOT discard on drop
     }
 
     drop(guard); // explicit for the reader: marker is back on disk now
     Ok(())
+}
+
+/// Closes the resource-update handle on every exit path. `fDiscard = true`
+/// throws the half-written update away, which is exactly what we want when
+/// anything failed mid-way.
+struct UpdateGuard(windows::Win32::Foundation::HANDLE);
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        use windows::Win32::System::LibraryLoader::EndUpdateResourceW;
+        unsafe {
+            let _ = EndUpdateResourceW(self.0, true);
+        }
+    }
 }
 
 /// Restores the family marker on drop — even on the `?`-early-return paths

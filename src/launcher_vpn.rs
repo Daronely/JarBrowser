@@ -7,6 +7,51 @@ use crate::ui;
 use crate::vpn::VpnService;
 use std::sync::Arc;
 
+/// The parsed facts about a saved config, as a `<dl>` for the row's Details
+/// disclosure (server / transport / TLS / auth — everything you need to tell
+/// two servers with the same display name apart).
+fn config_details(c: &crate::vpn::Config) -> String {
+    use crate::vpn::config::Transport;
+    let mut out = String::new();
+    let mut row = |k: &str, v: String| {
+        out.push_str(&format!("<dt>{}</dt><dd>{}</dd>", k, ui::esc(&v)));
+    };
+    row("Type", c.kind_str().to_string());
+    row("Server", format!("{}:{}", c.server, c.port));
+    match &c.transport {
+        Transport::Tcp => row("Transport", "tcp".into()),
+        Transport::Ws { path, host } => row("Transport", format!("websocket · {} · host {}", path, host)),
+    }
+    match &c.tls {
+        Some(t) => row(
+            "TLS",
+            format!("sni {}{}", t.sni, if t.insecure { " · INSECURE (no cert check)" } else { "" }),
+        ),
+        None => row("TLS", "none (plaintext)".into()),
+    }
+    if !c.uuid.is_empty() {
+        let u = &c.uuid;
+        let masked = if u.len() > 8 {
+            format!("{}…{}", &u[..4], &u[u.len() - 4..])
+        } else {
+            u.clone()
+        };
+        row("UUID", masked);
+    }
+    if !c.password.is_empty() {
+        row("Password", "•".repeat(8));
+    }
+    if !c.user.is_empty() {
+        row("User", c.user.clone());
+    }
+    if let Some(wg) = &c.wg {
+        row("Tunnel address", wg.address.to_string());
+        row("Endpoint", wg.endpoint.to_string());
+        row("Keepalive", format!("{}s", wg.keepalive));
+    }
+    out
+}
+
 pub fn launcher_vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     let accent = jbl::color_hex(app.color);
     let st = vpn.current().map(|h| h.status());
@@ -32,14 +77,25 @@ pub fn launcher_vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     let tx = crate::vpn::stats::bytes_h(stats.tx);
     let rx = crate::vpn::stats::bytes_h(stats.rx);
 
-    // ---- saved config rows ----
+    // ---- saved config rows ---- (addressed by full key, labelled from the
+    // parsed config: names with ':' used to be truncated and two servers
+    // sharing a name were indistinguishable)
     let mut rows = String::new();
     for (key, raw) in &saved {
-        let label = key.split(':').next().unwrap_or("config");
-        let hint = crate::vpn::parse_config(raw)
+        let parsed = crate::vpn::parse_config(raw).ok();
+        let label = parsed
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "config".into());
+        let hint = parsed
+            .as_ref()
             .map(|c| format!("{} · {}:{}", c.kind_str(), c.server, c.port))
             .unwrap_or_default();
-        let connected = st.as_ref().map(|s| s.name == label).unwrap_or(false);
+        let connected = st.as_ref().map(|s| s.key == *key).unwrap_or(false);
+        let details = parsed
+            .as_ref()
+            .map(config_details)
+            .unwrap_or_else(|| "<dt>Config</dt><dd>could not be parsed</dd>".to_string());
         rows.push_str(&format!(
             r#"<div class="cfg{on}">
   <div class="cfg-row">
@@ -47,15 +103,23 @@ pub fn launcher_vpn_page(app: &jbl::App, vpn: &Arc<VpnService>) -> String {
     <span class="cfg-name">{l}</span>
     <span class="cfg-hint">{h}</span>
     <span class="grow"></span>
-    <button class="btn small {primary}" data-cmd="vpnconnectsaved" data-name="{l}">{clabel}</button>
-    <button class="btn small ghost" data-cmd="vpndelete" data-name="{l}">Delete</button>
+    <button class="btn small {primary}" data-cmd="vpnconnectsaved" data-key="{k}">{clabel}</button>
+    <button class="btn small ghost" data-cmd="vpndelete" data-key="{k}">Delete</button>
   </div>
+  <details class="cfg-det">
+    <summary>Details</summary>
+    <dl>{details}</dl>
+    <button class="btn small ghost" data-cmd="copytext" data-text="{raw}">Copy link</button>
+  </details>
 </div>"#,
             on = if connected { " on" } else { "" },
             primary = if connected { "" } else { " primary" },
             clabel = if connected { "Connected" } else { "Connect" },
-            l = ui::esc(label),
+            k = ui::esc(key),
+            l = ui::esc(&label),
             h = ui::esc(&hint),
+            details = details,
+            raw = ui::esc(raw),
         ));
     }
     if rows.is_empty() {
@@ -114,6 +178,17 @@ textarea::placeholder { color:#566070; }
   cursor:pointer; user-select:none; }
 .auto input { accent-color:VARACC; width:16px; height:16px; cursor:pointer; }
 .note { color:#5d6980; font-size:.78rem; margin-top:18px; line-height:1.55; }
+.cfg-det { margin-top:10px; }
+.cfg-det summary { cursor:pointer; color:#5d6980; font-size:.76rem; list-style:none; display:inline-flex; align-items:center; gap:6px; }
+.cfg-det summary::-webkit-details-marker { display:none; }
+.cfg-det summary::before { content:'▸'; font-size:.7rem; transition:transform .15s; }
+.cfg-det[open] summary::before { transform:rotate(90deg); }
+.cfg-det summary:hover { color:#c6d0dc; }
+.cfg-det dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:10px 0 12px; font-size:.8rem; }
+.cfg-det dt { color:#5d6980; }
+.cfg-det dd { margin:0; color:#c6d0dc; overflow-wrap:anywhere; }
+.spark { width:100%; height:28px; color:VARACC; display:block; }
+.peak { display:block; margin-top:4px; font-size:.68rem; color:#5d6980; font-weight:500; }
 "#;
 
     let err_html = error
@@ -143,6 +218,10 @@ textarea::placeholder { color:#566070; }
     <div class="stat"><div class="k">Uptime</div><div class="v" id="v-up">{up}</div></div>
     <div class="stat"><div class="k">Sent</div><div class="v" id="v-tx">{tx}</div></div>
     <div class="stat"><div class="k">Received</div><div class="v" id="v-rx">{rx}</div></div>
+    <div class="stat"><div class="k">Traffic</div><div class="v">
+      <svg id="v-spark" class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <span class="peak" id="v-peak">—</span>
+    </div></div>
   </div>
 
   <div class="sect">
@@ -153,7 +232,7 @@ textarea::placeholder { color:#566070; }
       <span class="hint">accepted: WireGuard conf · vless:// · trojan:// · vmess:// (tcp+ws) · socks5:// · Ctrl+Enter to connect</span>
     </div>
     <label class="auto"><input type="checkbox" id="autoconn" {chk}/>
-      Auto-connect this config whenever JarBrowser starts</label>
+      Auto-connect my last-used config whenever JarBrowser starts</label>
   </div>
 
   <div class="sect">
@@ -223,15 +302,36 @@ JarBrowser.bind(document);
   if (el('autoconn')) el('autoconn').addEventListener('change', function () {{
     JarBrowser.send({{ cmd: 'vpnauto', on: el('autoconn').checked }});
   }});
+  // 1 Hz speed history -> a tiny sparkline (last 60 samples)
+  var HIST = [], MAXH = 60;
+  function spark() {{
+    var el = document.getElementById('v-spark');
+    if (!el) return;
+    if (!HIST.length) {{ el.innerHTML = ''; return; }}
+    var max = 1;
+    for (var i = 0; i < HIST.length; i++) if (HIST[i] > max) max = HIST[i];
+    var pts = [];
+    for (var j = 0; j < HIST.length; j++) {{
+      var x = (MAXH > 1 ? j / (MAXH - 1) : 0) * 120;
+      var y = 28 - (HIST[j] / max) * 26 - 1;
+      pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+    }}
+    el.innerHTML = '<polyline points="' + pts.join(' ') + '" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+    var pk = document.getElementById('v-peak');
+    if (pk) pk.textContent = 'peak ' + f(max) + '/s';
+  }}
+  var f = function (b) {{
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    return (b / 1048576).toFixed(2) + ' MB';
+  }};
   window.VpnUI = {{
     push: function (st) {{
       if (!st) return;
+      HIST.push(st.stats.speed || 0);
+      if (HIST.length > MAXH) HIST.shift();
+      spark();
       var set = function (id, v) {{ var e = el(id); if (e) e.textContent = v; }};
-      var f = function (b) {{
-        if (b < 1024) return b + ' B';
-        if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
-        return (b / 1048576).toFixed(2) + ' MB';
-      }};
       set('v-ping', st.stats.ping_ms ? st.stats.ping_ms + ' ms' : '—');
       set('v-speed', f(st.stats.speed) + '/s');
       set('v-tx', f(st.stats.tx));

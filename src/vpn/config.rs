@@ -91,7 +91,9 @@ impl Config {
 
 /// Parse any pasted config. `raw` may be a full file or a single URI.
 pub fn parse_config(raw: &str) -> Result<Config, String> {
-    let t = raw.trim();
+    // a UTF-8 BOM (very common in downloaded .conf files) used to make every
+    // line look like garbage: "PrivateKey missing"
+    let t = raw.trim_start_matches('\u{feff}').trim();
     if t.is_empty() {
         return Err("Empty config".into());
     }
@@ -103,23 +105,34 @@ pub fn parse_config(raw: &str) -> Result<Config, String> {
         parse_vmess(t)
     } else if t.starts_with("socks5://") || t.starts_with("socks://") {
         parse_socks(t)
-    } else if t.contains("[Interface]") || (t.contains("[Peer]") && t.contains("PrivateKey")) {
+    } else if looks_like_wireguard(t) {
         parse_wireguard(t)
     } else {
         Err("Unrecognized config — expected WireGuard conf, vless://, trojan://, vmess:// or socks5://".into())
     }
 }
 
+/// Section names are matched case-insensitively ("[interface]" is the same
+/// section), so the sniffer has to be too.
+fn looks_like_wireguard(t: &str) -> bool {
+    let lower = t.to_ascii_lowercase();
+    lower.contains("[interface]") || (lower.contains("[peer]") && lower.contains("privatekey"))
+}
+
 // ------------------------------------------------------------ helpers
 
 /// Percent-decode a URI component (no %2B style surprises for keys).
+/// Works on BYTES: slicing the `&str` at i+1..i+3 panicked whenever a `%`
+/// was followed by one ASCII byte and a multibyte character (the slice fell
+/// mid-char), and a panic in release means the whole app dies mid-import.
 fn pdecode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            let hex = [b[i + 1], b[i + 2]];
+            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&hex).unwrap_or(""), 16) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -172,7 +185,9 @@ fn split_uri(t: &str) -> Result<(String, String, String, String), String> {
     };
     // strip IPv6 brackets
     let hostport = hostport.trim_start_matches('[').trim().to_string();
-    Ok((userinfo.to_string(), hostport, query.to_string(), pdecode(frag)))
+    // the userinfo is percent-encoded like any URI component: a trojan
+    // password "p%40ss" must hash as "p@ss", not as the literal escape
+    Ok((pdecode(userinfo), hostport, query.to_string(), pdecode(frag)))
 }
 
 fn host_port(hostport: &str) -> Result<(String, u16), String> {
@@ -203,6 +218,22 @@ fn qp(query: &str, key: &str) -> Option<String> {
     None
 }
 
+/// `allowInsecure` / `insecure` query flag. The old `v != "0"` check turned
+/// the perfectly normal `allowInsecure=false` into `true`, i.e. it silently
+/// disabled certificate verification (full MITM) for anyone who explicitly
+/// asked for verification.
+fn flag_on(query: &str, key: &str) -> bool {
+    qp(query, key)
+        .or_else(|| if key == "allowInsecure" { qp(query, "insecure") } else { None })
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 /// Transport from URI params — `type=` (vless/trojan) or `net=` (vmess).
 /// `ws` carries an optional upgrade path + Host header; grpc and the exotic
 /// carriers are rejected up front so subscriptions skip them with a reason.
@@ -225,6 +256,17 @@ fn parse_transport(query: &str, kind: &str, host_fallback: &str) -> Result<Trans
 
 // ------------------------------------------------------------ parsers
 
+/// `host:port` (or `ip:port`) -> SocketAddr, resolving names through the
+/// system resolver. `[v6]:port` is accepted too.
+fn resolve_endpoint(ep: &str) -> Option<SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let ep = ep.trim();
+    if let Ok(sa) = ep.parse::<SocketAddr>() {
+        return Some(sa);
+    }
+    ep.to_socket_addrs().ok().and_then(|mut it| it.next())
+}
+
 fn parse_wireguard(raw: &str) -> Result<Config, String> {
     let mut priv_b64 = String::new();
     let mut address = None;
@@ -236,12 +278,16 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
     let mut keepalive = 0u16;
     let mut name = "WireGuard".to_string();
 
-    // tolerant ini parse: `Key = value` inside sections
+    // tolerant ini parse: `Key = value` inside sections (section names are
+    // matched case-insensitively — "[interface]" is the same section)
     let mut section = String::new();
-    for line in raw.lines() {
+    for line in raw.trim_start_matches('\u{feff}').lines() {
         let l = line.trim();
         if l.starts_with('[') {
-            section = l.trim_matches(|c| c == '[' || c == ']').to_string();
+            section = l
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_ascii_lowercase();
             continue;
         }
         if l.is_empty() || l.starts_with('#') {
@@ -252,15 +298,15 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
             None => continue,
         };
         match (section.as_str(), k.as_str()) {
-            ("Interface", "privatekey") => priv_b64 = v,
-            ("Interface", "address") => address = v.split(',').next().map(|s| s.trim().to_string()),
-            ("Interface", "dns") => dns = v.split(',').next().and_then(|s| s.trim().parse().ok()),
-            ("Peer", "publickey") => peer_pub_b64 = v,
-            ("Peer", "presharedkey") => psk_b64 = v,
-            ("Peer", "endpoint") => endpoint = v,
-            ("Peer", "allowedips") => allowed_ips = v.split(',').map(|s| s.trim().to_string()).collect(),
-            ("Peer", "persistentkeepalive") => keepalive = v.parse().unwrap_or(25),
-            ("Interface" | "Peer", "name") | (_, "title") => name = v,
+            ("interface", "privatekey") => priv_b64 = v,
+            ("interface", "address") => address = v.split(',').next().map(|s| s.trim().to_string()),
+            ("interface", "dns") => dns = v.split(',').next().and_then(|s| s.trim().parse().ok()),
+            ("peer", "publickey") => peer_pub_b64 = v,
+            ("peer", "presharedkey") => psk_b64 = v,
+            ("peer", "endpoint") => endpoint = v,
+            ("peer", "allowedips") => allowed_ips = v.split(',').map(|s| s.trim().to_string()).collect(),
+            ("peer", "persistentkeepalive") => keepalive = v.parse().unwrap_or(25),
+            ("interface" | "peer", "name") | (_, "title") => name = v,
             _ => {}
         }
     }
@@ -271,9 +317,11 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
     if peer_pub_b64.is_empty() {
         return Err("WireGuard: [Peer] PublicKey missing".into());
     }
-    let endpoint: SocketAddr = endpoint
-        .parse()
-        .map_err(|_| format!("WireGuard: bad endpoint {:?}", endpoint))?;
+    // Endpoint is very often a hostname (DDNS, mobile configs), so resolve it
+    // here instead of demanding an IP literal — a hostname used to be a hard
+    // parse error, which silently killed half the real-world .conf files.
+    let endpoint = resolve_endpoint(&endpoint)
+        .ok_or_else(|| format!("WireGuard: bad endpoint {:?}", endpoint))?;
     let address: Ipv4Addr = address
         .as_deref()
         .and_then(|a| {
@@ -317,10 +365,20 @@ fn parse_vless(t: &str) -> Result<Config, String> {
     let sni = qp(&query, "sni").or_else(|| qp(&query, "host")).unwrap_or_else(|| host.clone());
     let transport = parse_transport(&query, "vless", &sni)?;
     let security = qp(&query, "security").unwrap_or_default();
-    if !security.is_empty() && security != "tls" && security != "reality" && security != "none" {
-        // we still accept it but treat as plain TCP when not tls
+    if security.eq_ignore_ascii_case("reality") {
+        // REALITY needs a uTLS-style fingerprinted ClientHello with an
+        // X25519 auth key — plain rustls cannot produce it, so say so instead
+        // of failing with an opaque TLS error
+        return Err("vless: security=reality is not supported yet (use tls or none)".into());
     }
     let name = if frag.is_empty() { format!("{}:{}", host, port) } else { frag };
+    // security=none (or a missing security on a plain link) is PLAINTEXT —
+    // wrapping it in TLS made every such config fail the handshake
+    let tls = if security.eq_ignore_ascii_case("none") || security.is_empty() {
+        None
+    } else {
+        Some(TlsConf { sni, insecure: flag_on(&query, "allowInsecure") })
+    };
     Ok(Config {
         kind: ConfigKind::Vless,
         name,
@@ -328,7 +386,7 @@ fn parse_vless(t: &str) -> Result<Config, String> {
         port,
         transport,
         wg: None,
-        tls: Some(TlsConf { sni, insecure: qp(&query, "allowInsecure").map(|v| v != "0").unwrap_or(false) }),
+        tls,
         uuid,
         password: String::new(),
         user: String::new(),
@@ -351,7 +409,7 @@ fn parse_trojan(t: &str) -> Result<Config, String> {
         port,
         transport,
         wg: None,
-        tls: Some(TlsConf { sni, insecure: qp(&query, "allowInsecure").map(|v| v != "0").unwrap_or(false) }),
+        tls: Some(TlsConf { sni, insecure: flag_on(&query, "allowInsecure") }),
         uuid: String::new(),
         password: userinfo,
         user: String::new(),
@@ -547,6 +605,77 @@ PersistentKeepalive = 25";
             c.transport,
             Transport::Ws { path: "/ws".into(), host: "cdn.example.io".into() }
         );
+    }
+
+    #[test]
+    fn vless_security_none_is_plaintext_and_reality_is_rejected() {
+        // security=none must NOT be wrapped in TLS (it used to always be)
+        let c = parse_config(
+            "vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?encryption=none&security=none#P1",
+        )
+        .unwrap();
+        assert!(c.tls.is_none(), "security=none must stay plaintext");
+        // tls stays tls
+        let c2 = parse_config(
+            "vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?security=tls#T1",
+        )
+        .unwrap();
+        assert!(c2.tls.is_some());
+        // reality is refused with a clear message instead of an opaque TLS error
+        let e = parse_config(
+            "vless://a2c907ff-efee-4b0d-9a4f-3d1f7b2e9c11@example.com:443?security=reality&pbk=x#R1",
+        )
+        .unwrap_err();
+        assert!(e.contains("reality"), "{}", e);
+    }
+
+    #[test]
+    fn allow_insecure_flag_is_parsed_honestly() {
+        // "false" must NOT disable verification (the old `v != "0"` did)
+        let c = parse_config("trojan://pw@1.2.3.4:443?allowInsecure=false#A").unwrap();
+        assert!(!c.tls.unwrap().insecure);
+        let c = parse_config("trojan://pw@1.2.3.4:443?allowInsecure=1#B").unwrap();
+        assert!(c.tls.unwrap().insecure);
+        let c = parse_config("trojan://pw@1.2.3.4:443?allowInsecure=true#C").unwrap();
+        assert!(c.tls.unwrap().insecure);
+        // the `insecure=` alias many panels emit
+        let c = parse_config("trojan://pw@1.2.3.4:443?insecure=1#D").unwrap();
+        assert!(c.tls.unwrap().insecure);
+        // no flag at all = verify
+        let c = parse_config("trojan://pw@1.2.3.4:443#E").unwrap();
+        assert!(!c.tls.unwrap().insecure);
+    }
+
+    #[test]
+    fn credentials_are_percent_decoded() {
+        let c = parse_config("trojan://p%40ss%3Aword@1.2.3.4:443#T").unwrap();
+        assert_eq!(c.password, "p@ss:word");
+        let c = parse_config("socks5://us%2Fer:p%40ss@127.0.0.1:1080#S").unwrap();
+        assert_eq!(c.user, "us/er");
+        assert_eq!(c.password, "p@ss");
+    }
+
+    #[test]
+    fn percent_decode_never_panics_on_multibyte() {
+        // "%aé" used to slice mid-character and panic (abort in release)
+        assert_eq!(pdecode("%aé"), "%aé");
+        assert_eq!(pdecode("%C3%A9"), "é");
+        assert_eq!(pdecode("100%"), "100%");
+    }
+
+    #[test]
+    fn wireguard_tolerates_bom_and_lowercase_sections() {
+        let wg = "\u{feff}[interface]\nPrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=\nAddress = 10.0.0.2/24\n\n[peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e63nStlLPQ2Lxjmdvhe6bQ=\nEndpoint = 127.0.0.1:51820\nAllowedIPs = 0.0.0.0/0";
+        let c = parse_config(wg).unwrap();
+        assert_eq!(c.kind, ConfigKind::WireGuard);
+        assert_eq!(c.wg.unwrap().endpoint.port(), 51820);
+    }
+
+    #[test]
+    fn wireguard_endpoint_accepts_a_hostname() {
+        let wg = "[Interface]\nPrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=\nAddress = 10.0.0.2/24\n\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e63nStlLPQ2Lxjmdvhe6bQ=\nEndpoint = localhost:51820\nAllowedIPs = 0.0.0.0/0";
+        let c = parse_config(wg).unwrap();
+        assert_eq!(c.wg.unwrap().endpoint.port(), 51820);
     }
 
     #[test]

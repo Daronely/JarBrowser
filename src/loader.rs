@@ -33,13 +33,27 @@ pub fn init(bin_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot create {}: {}", bin_dir.display(), e))?;
     let dll_path = bin_dir.join("WebView2Loader.dll");
 
-    let need_write = match fs::metadata(&dll_path) {
-        Ok(m) => m.len() != EMBEDDED_LOADER.len() as u64,
+    // Validate by CONTENT, not just length, and replace ATOMICALLY: two jars
+    // starting at once used to race on a truncate-then-write of the same path
+    // and one of them LoadLibrary'd a half-written DLL (fatal at startup).
+    let need_write = match fs::read(&dll_path) {
+        Ok(bytes) => bytes.as_slice() != EMBEDDED_LOADER,
         Err(_) => true,
     };
     if need_write {
-        fs::write(&dll_path, EMBEDDED_LOADER)
-            .map_err(|e| format!("cannot write {}: {}", dll_path.display(), e))?;
+        let tmp = bin_dir.join(format!("WebView2Loader.{}.tmp", std::process::id()));
+        fs::write(&tmp, EMBEDDED_LOADER)
+            .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
+        // rename over a DLL another process already image-mapped fails on
+        // Windows; that process is fine (it holds the old, valid image), so
+        // tolerate the error instead of dying
+        if let Err(e) = fs::rename(&tmp, &dll_path) {
+            if !dll_path.exists() {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("cannot install {}: {}", dll_path.display(), e));
+            }
+            let _ = fs::remove_file(&tmp);
+        }
     }
 
     unsafe {

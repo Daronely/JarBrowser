@@ -53,6 +53,8 @@ pub struct WsStream<S> {
     pong: Option<Vec<u8>>,
     /// xorshift mask seed (one fresh mask per frame)
     seed: u64,
+    /// the close frame already went out (poll_shutdown may be called twice)
+    close_sent: bool,
 }
 
 /// Perform the HTTP Upgrade handshake over `inner` and return the framed
@@ -112,6 +114,7 @@ where
         wlast: 0,
         wctl: false,
         pong: None,
+        close_sent: false,
         seed: 0x9E3779B97F4A7C15
             ^ std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -283,6 +286,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
             ReadState::Payload { remaining, .. } => *remaining,
             _ => return Poll::Ready(Ok(0)),
         };
+        if rem == 0 {
+            // an EMPTY data frame is legal (keepalives / stream boundaries).
+            // Returning Ready with nothing filled reads as EOF and tore the
+            // connection down — go back to the header state and keep going.
+            self.rstate = ReadState::fresh_head();
+            return Poll::Ready(Ok(0));
+        }
         let want = rem.min(buf.remaining() as u64).min(self.scratch.len() as u64) as usize;
         let mask = match &mut self.rstate {
             ReadState::Payload { mask, .. } => mask.take(),
@@ -322,7 +332,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
         let mut m = mask;
         if let Some((key, pos)) = &mut m {
             for b in data.iter_mut() {
-                *b ^= key[*pos as usize];
+                // `& 3`, not a bare index: after four bytes `pos` is 4 and
+                // `key[4]` panicked — a masked server frame of >=5 bytes
+                // (RFC 6455 forbids them, hosts do send them) killed the app
+                *b ^= key[(*pos & 3) as usize];
                 *pos = pos.wrapping_add(1);
             }
         }
@@ -411,6 +424,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsStream<S> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // a queued pong used to wait for the next WRITE, so an idle tunnel
+        // never answered the server's pings (and many CDNs drop it)
+        if this.pong.is_some() && this.wpos >= this.wbuf.len() {
+            if let Some(payload) = this.pong.take() {
+                let mask = this.next_mask();
+                this.wbuf = encode_frame(0xA, &payload, &mask);
+                this.wpos = 0;
+                this.wlast = 0;
+                this.wctl = true;
+                match this.flush_pending(cx) {
+                    Poll::Pending => {}
+                    Poll::Ready(Err(_)) | Poll::Ready(Ok(_)) => {
+                        this.wbuf.clear();
+                        this.wpos = 0;
+                        this.wctl = false;
+                    }
+                }
+            }
+        }
         loop {
             if matches!(this.rstate, ReadState::Closed) {
                 return Poll::Ready(Ok(())); // clean EOF
@@ -423,11 +455,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsStream<S> {
                 }
             }
             if matches!(this.rstate, ReadState::Payload { .. }) {
-                return match this.step_payload(cx, buf) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-                    Poll::Ready(Ok(_)) => Poll::Ready(Ok(())),
-                };
+                match this.step_payload(cx, buf) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    // Ok(n>0) delivers; Ok(0) with a fresh header state means
+                    // "that frame was empty, keep reading" — only an empty
+                    // BUFFER from the caller is a real stop
+                    Poll::Ready(Ok(n)) => {
+                        if n > 0 || buf.remaining() == 0 {
+                            return Poll::Ready(Ok(()));
+                        }
+                        continue;
+                    }
+                }
             }
             if matches!(this.rstate, ReadState::Control { .. }) {
                 match this.step_control(cx) {
@@ -520,16 +560,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsStream<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        // best-effort empty close frame, then shut the carrier down
-        if this.wpos >= this.wbuf.len() {
+        // best-effort empty close frame, ONCE (every call used to append
+        // another close frame, and a Pending flush truncated the first one)
+        if !this.close_sent {
+            this.close_sent = true;
             let mask = this.next_mask();
             this.wbuf = encode_frame(0x8, &[], &mask);
             this.wpos = 0;
             this.wlast = 0;
             this.wctl = true;
-            let _ = this.flush_pending(cx);
-            this.wbuf.clear();
-            this.wpos = 0;
+            match this.flush_pending(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(_)) => {
+                    this.wbuf.clear();
+                    this.wpos = 0;
+                    this.wctl = false;
+                }
+            }
         }
         Pin::new(&mut this.inner).poll_shutdown(cx)
     }
@@ -757,6 +805,65 @@ mod tests {
         let mut buf = vec![0u8; 16];
         let n = ws.read(&mut buf).await.unwrap();
         assert_eq!(n, 0, "close frame must surface as EOF");
+    }
+
+    #[tokio::test]
+    async fn ws_masked_server_frame_does_not_panic() {
+        // RFC 6455 forbids masked server frames, but a buggy/hostile peer can
+        // send one — the unmask path indexed key[4] and panicked (abort)
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if server.read(&mut b).await.unwrap() == 0 {
+                    return;
+                }
+                head.push(b[0]);
+            }
+            server.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").await.unwrap();
+            // masked binary frame, 9-byte payload ("masked!!!")
+            let payload = b"masked!!!";
+            let mask = [0xAAu8, 0xBB, 0xCC, 0xDD];
+            let mut f = vec![0x82, 0x80 | payload.len() as u8];
+            f.extend_from_slice(&mask);
+            for (i, p) in payload.iter().enumerate() {
+                f.push(p ^ mask[i % 4]);
+            }
+            server.write_all(&f).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        });
+        let mut ws = upgrade(client, "/", "x.example.com").await.unwrap();
+        let mut buf = vec![0u8; 64];
+        let n = ws.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"masked!!!");
+    }
+
+    #[tokio::test]
+    async fn ws_empty_data_frame_is_not_eof() {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if server.read(&mut b).await.unwrap() == 0 {
+                    return;
+                }
+                head.push(b[0]);
+            }
+            server.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").await.unwrap();
+            // an empty binary frame (keepalive) followed by real data
+            server.write_all(&[0x82, 0x00]).await.unwrap();
+            let data = b"after-empty";
+            let mut f = vec![0x82, data.len() as u8];
+            f.extend_from_slice(data);
+            server.write_all(&f).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        });
+        let mut ws = upgrade(client, "/", "x.example.com").await.unwrap();
+        let mut buf = vec![0u8; 64];
+        let n = ws.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"after-empty", "an empty frame must not read as EOF");
     }
 
     #[tokio::test]

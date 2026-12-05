@@ -6,6 +6,243 @@
 
 ---
 
+## v4.4.82 — The hardening release: the bugs that were hiding in plain sight
+
+**The user asked for a bug hunt, a UI polish pass and a version bump to 4. We
+read every file, found 82 real defects — several of them *entire features
+that silently did nothing* — and fixed all of them. Version math per the
+owner's standing rule (see AI_PROMPT.md → "Versioning"): major 4 (owner's
+"+1 version") + 4 features × 0.1.0 + 82 fixes × 0.0.1.**
+
+### 🔴 The ones that should have been embarrassing
+
+1. **The launcher's VPN manager was dead.** Sections are injected with
+   `innerHTML`, and **scripts inserted that way never execute** — so "Connect
+   & save", the subscription import, the auto-connect checkbox, `VpnUI.push`
+   (live stats) and `SubDone` were all inert. You could not add a VPN config
+   from the launcher *at all*. Sections now inject scoped CSS + script-free
+   markup and re-create their scripts as real `<script>` elements.
+2. **The injected section stylesheet restyled the whole launcher** (`body`,
+   `:root`, `.card`, `.btn`, `.empty` landed in the parent document). Every
+   section stylesheet is now scoped to `#sec-vpn` / `#sec-settings`
+   (`ui::scope_css`), and a dump page (`launcher_full.html`) exercises the
+   real injection path so the headless matrix covers it.
+3. **"Show" on a saved password did nothing** — the reply was evaluated in the
+   96px chrome strip, which has none of the vault's DOM. Same for "Copy",
+   "Copy user" and the add-login error. They now answer in the tab that owns
+   the page (and the clipboard path verifies the copy actually happened).
+4. **Every VPN state change rebuilt every tab** — connect reloaded each page
+   *twice* (connecting, then connected) and a failed attempt reloaded it
+   again, destroying scroll position, forms and video state. Tabs are now
+   rebuilt only when the SOCKS5 endpoint actually changes.
+5. **Keyboard shortcuts were dead** unless the omnibox had focus: the handlers
+   live in the chrome strip, but focus lives in the tab webview. `USER_JS`
+   now forwards Ctrl+T/W/H/J/P/R/L, Ctrl+Tab and Alt+←/→ from the page.
+6. **The `.deb` could not create jars** — the launcher installs into
+   `/usr/bin`, so every shelf operation failed with EACCES. Jars now live in
+   `<root>/browsers` whenever the launcher's own folder is not writable (and
+   `settings.browsers_dir` is finally honored).
+7. **A hostile web page could drive privileged commands.** `USER_JS` is in
+   every tab, so any site could post `clearcookies`, `pwddel`, `clearhistory`,
+   `vpndelete`, `vpnconnect` (route the browser through *its* server) or
+   `pwdsave` for another host. Privileged commands now require an internal
+   page, and the vault host always comes from the tab's own URL.
+8. **VLESS never worked against a real server for domain targets** — the
+   address-type bytes were swapped (2 = domain, 3 = IPv6 in the spec; the code
+   sent the reverse). The E2E test server mirrored the same mistake, which is
+   why CI was green.
+9. **WireGuard configs could never connect**: the readiness probe
+   TCP-connected to the config's own *UDP* endpoint. It now probes a neutral
+   anycast target, with a timeout.
+10. **VPN statistics were always zero** — the tunnel handle and the inbound
+    each owned a separate counter block; only the inbound's was ever written.
+
+### 🔐 Security
+
+11. `allowInsecure=false` **disabled** certificate verification (the check was
+    `v != "0"`), and the `insecure=1` alias panels emit was ignored.
+12. Subscription fetches no longer follow an https → http redirect.
+13. `vpn.json` (WireGuard private keys, trojan/socks passwords) is written
+    0600 on Unix.
+14. Privileged IPC is origin-gated (see #7) and blocked attempts are logged.
+15. Handshake reads are bounded by timeouts — a silent peer can no longer park
+    a socket forever.
+
+### 🛰 VPN engine
+
+16. VLESS `security=none` stays plaintext (it was always TLS-wrapped).
+17. `security=reality` is refused at parse time with a real message instead of
+    an opaque TLS error.
+18. VLESS response addons are consumed (they used to leak into the payload).
+19. A failed connect stops the inbound listener — the port and the accept
+    loop used to leak forever.
+20. Connect failures surface the real reason; the UI no longer sits on
+    "Connecting…" forever.
+21. `connect()` no longer parks its thread on `pending()` — every connect used
+    to leak a thread and a runtime.
+22. The WireGuard pump thread exits when its stream closes (it never did), and
+    `WgStream` has a `Drop`.
+23. `WgStream::poll_read` no longer reports a spurious EOF when data arrives
+    between the queue check and the waker registration.
+24. The browser→tunnel queue is capped (256 KB) with real backpressure.
+25. A half-closed WireGuard stream keeps delivering the response direction.
+26. An unresolvable WireGuard target errors instead of silently dialling
+    127.0.0.1 inside the tunnel.
+27. A masked WebSocket frame from a server no longer panics (`key[4]`) — with
+    `panic = abort` that killed the whole app.
+28. An empty WebSocket data frame no longer reads as EOF.
+29. Queued pongs are flushed on an idle tunnel; the close frame is sent once.
+30. A hostile chunk size is rejected before allocating (4 GB / capacity
+    overflow).
+31. A sub URL with a query but no path keeps its token (`GET /` → `GET /?…`).
+32. Hosts longer than 255 bytes are refused instead of truncating the length
+    byte (stream desync).
+33. A non-UTF-8 subscription body imports lossily instead of failing.
+34. Percent-decoding no longer panics on a `%` followed by a multibyte char.
+35. Trojan/SOCKS credentials are percent-decoded (`p%40ss` → `p@ss`).
+36. A malformed VLESS UUID no longer panics or silently becomes all-zero.
+37. WireGuard endpoints may be hostnames (DDNS), and `.conf` files tolerate a
+    BOM and lowercase `[interface]` / `[peer]`.
+38. Subscriptions tolerate a BOM (a BOM made the base64 sniffer bail and
+    imported zero configs).
+39. DNS lookups use `tokio::net::lookup_host` — blocking `getaddrinfo` on a
+    2-worker runtime froze every tunnel.
+40. SOCKS5 greeting/request reads time out; an unknown ATYP gets a proper
+    reply instead of a silent close.
+41. Saved configs are addressed by their full `name:server:port` key: names
+    containing `:` are no longer truncated and two servers sharing a name stay
+    distinct (connect, delete and the "Connected" highlight).
+42. The `allowInsecure` verifier advertises the full signature-scheme set
+    (RSA-PSS / P-384 were missing, so TLS 1.3 with RSA certs failed).
+43. A subscription import writes `vpn.json` once, not once per line.
+
+### 🏗 Launcher, chrome and pages
+
+44. Engine chips in a jar's Settings page no longer throw you back to New Tab.
+45. The launcher Settings "Save" for the downloads folder actually saves (it
+    sent no path and silently reset the setting); there is now a "Use system
+    default" button.
+46. Enter on a focused toolbar button fires once (it fired twice: back went two
+    steps, the VPN dock opened and closed, the theme toggled back).
+47. The suggestion overlay mirrors the local history hits into the chrome strip
+    (arrow keys worked only after the network reply), a reply that arrives
+    after Esc/blur no longer re-opens it, and Enter on a history row opens its
+    URL instead of searching the title.
+48. DuckDuckGo suggestions parse (its `[{phrase:…}]` shape was dropped).
+49. The tab strip patches its nodes in place (a full rebuild between mousedown
+    and mouseup ate the click) and identical syncs are skipped.
+50. The edit panel's `--PC` is set — the panel glyph gradient and the name
+    field's focus ring were invalid CSS.
+51. The toolbar moon/sun shows the jar's *current* theme.
+52. The jar button opens a new tab (its tooltip said "New tab"; it replaced the
+    page you were on).
+53. Tab favicons are visible (the letter sat on an undefined `--c` background)
+    and each host gets a stable color.
+54. Rename + recolor is one `editjar` command — the old two-message dance lost
+    the color change whenever the rename was rejected.
+55. Tabs get never-reused webview ids (`with_id`), so a queued event from a
+    destroyed tab can't land on a new one.
+56. The launcher's shelf fingerprint is initialized (the first focus always
+    "changed" and reloaded the page mid-click).
+57. Jar card badges (logins / sites) refresh when a jar saves a password.
+58. `write_json_atomic` uses unique temp names — concurrent writers of
+    `instances.json` could interleave into a truncated file and re-randomize
+    every jar's color.
+59. Config reads use the resolved data root (on Windows' `%LOCALAPPDATA%`
+    fallback, engine and theme changes used to silently revert).
+60. Renaming refuses to inherit a leftover profile folder (it used to delete it
+    and hand the jar another jar's passwords).
+61. Deleting a jar drops its registry entry before the fallible data wipe (no
+    more ghost entries).
+62. "Clear cookies" removes subdomain cookies too (the match was inverted) and
+    toasts honestly when nothing was removed or the webview can't clear data.
+63. A failed jar creation cleans up its half-written exe.
+64. The injected overlay follows the jar's theme and engine label
+    (`app_identity` omitted `dark` / `engineLabel`).
+65. `clearsite` and `delneversave` join the two-step confirm list.
+66. The suggestion overlay no longer leaks a scroll listener per render.
+67. Double-clicking Launch opens one window (Rust drops the duplicate).
+68. The dead `OpenVpn` path is gone (it would have opened a browser window with
+    the *launcher's* own App).
+69. Tabs are keyboard reachable (`role="tab"`, Enter/Space to switch, Delete to
+    close, focus-visible ring).
+70. The launcher edit panel is a real dialog: `aria-modal`, focus returns to
+    the Edit button on close, swatches expose `aria-pressed`.
+71. Icon-only controls and every search field carry accessible names.
+
+### 🪟 Platform, packaging, CI
+
+72. `.deb` dependencies are correct: `libwebkit2gtk-4.1-0` only (the
+    `4.0` alternative satisfied dpkg and then failed to start),
+    plus `libjavascriptcoregtk-4.1-0` and `libsoup-3.0-0`.
+73. The release workflow takes the version from `Cargo.toml`, fails a tag that
+    disagrees, builds `--locked`, and always generates release notes.
+74. `Cargo.toml` declares `Win32_UI_Shell` itself (it compiled only because
+    wry/tao happen to enable it), states `rust-version = 1.87`, and drops the
+    unused `socket2`; `Cargo.lock` is committed again.
+75. `build.rs` pins the resource language to en-US, so a recolor actually
+    replaces the icon on a non-en-US build host, and derives the file version
+    from `Cargo.toml`.
+76. `win_icon` closes the resource-update handle on every path (an early
+    return left the exe locked, so the family marker could not be restored and
+    the jar vanished) and writes `planes = 1`.
+77. The embedded WebView2 loader is installed atomically and validated by
+    content — two jars starting at once could `LoadLibrary` a half-written DLL.
+78. Launcher self-recolor on Windows records the wanted icon and stamps it on
+    the next start (a running exe cannot be rewritten).
+79. Window/webview failures on Windows show a dialog instead of dying silently
+    in a console-less release build, with the correct WebView2 advice;
+    `ShellExecuteW` failures are reported.
+80. Linux: X11 is only forced when there is no Wayland session (a Wayland-only
+    machine could not start), `xdg-open` is reaped instead of leaving zombies,
+    and `crash.log` lands in the real data root.
+81. `scripts/env.sh` no longer clobbers `HOME` and honors
+    `JARBROWSER_SYSROOT`; the placeholder `.cargo-config-note.md` is gone.
+82. The README's Persian logo link (broken by an earlier rename) is replaced by
+    the owner's new Persian banner; MSRV documented.
+
+### ✨ Features (0.1.0 each)
+
+- **Accent-aware contrast** — text on a jar accent is now near-black or white
+  by luminance, in both shells and the launcher (the dark shell hard-coded
+  near-black and dropped to ~2.5:1 on the darker palette entries).
+- **Per-config details** — every saved VPN row can expand to show its parsed
+  type, server, transport (tcp / websocket path + host), TLS SNI (and whether
+  verification is off), masked auth and WireGuard specifics, plus a
+  **Copy link** button.
+- **Live traffic sparkline** — the last 60 seconds of throughput drawn as an
+  SVG line with a peak readout, in the launcher status card *and* the dock.
+- **Most-visited tiles** on the start page — this jar's own top sites, with
+  visit counts, one click to reopen.
+
+### 🎨 UI/UX polish (same shape)
+
+- Tabs are keyboard reachable and get a focus ring; the close button appears
+  on `:focus-within`.
+- Tab favicons carry a stable per-host color.
+- The edit panel previews the picked jar color live.
+- Accessible names on icon-only buttons and every search field; the panel is a
+  proper modal dialog.
+- All tour screenshots regenerated from the current build
+  (`scripts/screenshots.mjs` + `scripts/screenshots.py`, re-runnable).
+
+### 🧪 Quality
+
+- **70 unit + 4 E2E tests green** (new: section splitting + CSS scoping,
+  jar-folder fallback, rename profile guard, VLESS address types, plaintext
+  `security=none`, `allowInsecure` parsing, percent-decoded credentials,
+  percent-decode panic, BOM/lowercase WireGuard, hostname endpoints, exact
+  config keys, masked + empty WebSocket frames, oversized chunk, URL query
+  without path, WireGuard resolve failure).
+- **Headless UI matrix: 88/88, zero console errors** — now including the
+  injected-section page (the regression bar for the dead-script class), the
+  sparkline, config details, top-site tiles, keyboard tabs, patch-in-place tab
+  rendering and the hotkey forwarder.
+- **clippy 0 warnings** on Linux *and* on `x86_64-pc-windows-gnu`;
+  `cargo check --target x86_64-pc-windows-gnu --all-targets` clean.
+
+---
+
 ## v3.10.1 — The polish & artwork release
 
 **New brand art (made by the project's owner), a dump-test state leak fixed,

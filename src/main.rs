@@ -84,6 +84,13 @@ const CHROME_H: f64 = 96.0;
 /// create requests bounce until it finishes (dedup, storm-proof).
 static CREATING: AtomicBool = AtomicBool::new(false);
 
+/// Tab webview ids. wry defaults to the container HWND / WebView pointer,
+/// which the OS recycles as soon as a webview drops — a queued TabMeta or
+/// popup event from a destroyed tab could then land on a NEW tab (wrong
+/// title, wrong history entry, autofill for the wrong host). Explicit ids
+/// never repeat, so stale events resolve to nothing.
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One tab of a browser window: a child webview + last known url/title.
 struct Tab {
     wv: WebView,
@@ -106,8 +113,6 @@ struct Win {
     pending_tab: Option<Option<String>>,
     /// browser only: the VPN panel docked at the bottom (None = closed)
     vpn_dock: Option<WebView>,
-    /// browser only: last dock open state (survives VpnChanged rebuilds)
-    vpn_dock_was_open: bool,
     /// deferred dock toggle request (needs the shared WebContext)
     pending_dock: Option<bool>,
     /// last-seen jar-shelf fingerprint; focus only reloads when it changes
@@ -115,6 +120,12 @@ struct Win {
     /// the omnibox query the latest in-flight suggestion request carries
     /// (stale network replies are dropped against it)
     suggest_q: String,
+    /// the SOCKS5 endpoint the current tab webviews were built with (None =
+    /// direct). VpnChanged only rebuilds tabs when this actually changes.
+    tabs_proxy: Option<(String, String)>,
+    /// last tab-list payload pushed to the chrome strip (skip identical
+    /// re-renders: rebuilding the strip mid-click eats the click)
+    tabs_sent: String,
 }
 
 impl Win {
@@ -141,7 +152,7 @@ impl Win {
     }
 
     /// tab list push + VPN bolt state sync (chrome shows dock open/closed)
-    fn sync_tabs(&self) {
+    fn sync_tabs(&mut self) {
         let tabs: Vec<serde_json::Value> = self
             .tabs
             .iter()
@@ -152,12 +163,18 @@ impl Win {
                 })
             })
             .collect();
+        let payload = serde_json::to_string(&tabs).unwrap_or_else(|_| "[]".into());
+        let key = format!("{}|{}", payload, self.active);
+        if key == self.tabs_sent {
+            return; // nothing changed — re-rendering the strip mid-click
+                    // swallows the click (WebView2 "press twice" class)
+        }
+        self.tabs_sent = key;
         eval(
             &self.chrome,
             &format!(
                 "if(window.JarChrome)JarChrome.setTabs({},{});",
-                serde_json::to_string(&tabs).unwrap_or_else(|_| "[]".into()),
-                self.active
+                payload, self.active
             ),
         );
     }
@@ -214,8 +231,12 @@ impl Win {
         let rect = self.content_rect(self.last_size.0, self.last_size.1);
         let slot = Arc::new(AtomicU64::new(0));
         let (s_ipc, s_title, s_load) = (slot.clone(), slot.clone(), slot.clone());
+        // our own never-reused id (see NEXT_TAB_ID)
+        let tab_id = NEXT_TAB_ID.fetch_add(1, Ordering::SeqCst);
+        let id_str = tab_id.to_string();
 
         let b = WebViewBuilder::new_with_web_context(ctx)
+            .with_id(&id_str)
             .with_bounds(rect)
             .with_initialization_script(ui::USER_JS)
             .with_ipc_handler({
@@ -281,9 +302,8 @@ impl Win {
             });
 
         // route this tab through the tunnel when the VPN is up
-        let b = if let Some((host, port)) =
-            VPN_SOCKS.with(|c| c.borrow().clone())
-        {
+        let socks = VPN_SOCKS.with(|c| c.borrow().clone());
+        let b = if let Some((host, port)) = socks.clone() {
             b.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint { host, port }))
         } else {
             b
@@ -317,6 +337,7 @@ impl Win {
         };
         let hwnd: u64 = wv.id().parse().unwrap_or(0);
         slot.store(hwnd, Ordering::SeqCst);
+        self.tabs_proxy = socks;
         self.tabs.push(Tab { wv, url: tab_url, title });
         self.active = self.tabs.len() - 1;
         self.show_active();
@@ -346,7 +367,6 @@ impl Win {
                 // (pick-a-config chips), not vanish into focus negotiation
                 let _ = wv.focus();
                 self.vpn_dock = Some(wv);
-                self.vpn_dock_was_open = true;
                 self.relayout();
                 self.sync_vpn_bolt();
             }
@@ -359,7 +379,6 @@ impl Win {
 
     fn close_vpn_dock(&mut self) {
         self.vpn_dock = None;
-        self.vpn_dock_was_open = false;
         self.relayout();
         self.sync_vpn_bolt();
         if let Some(t) = self.tabs.get(self.active) {
@@ -405,6 +424,14 @@ impl Win {
         }
         self.sync_tabs();
     }
+
+    /// The webview an internal-page reply must land in: the active TAB.
+    /// Internal pages (vault, settings, history…) live in tab webviews — the
+    /// chrome strip is 96px tall and has none of their DOM, so replying
+    /// there made "Show", "Copy" and the add-form error silently no-op.
+    fn page_wv(&self) -> Option<&WebView> {
+        self.tabs.get(self.active).map(|t| &t.wv)
+    }
 }
 
 fn app_identity(app: &jbl::App) -> String {
@@ -414,6 +441,15 @@ fn app_identity(app: &jbl::App) -> String {
         "colorIdx": app.color,
         "profile": app.profile.to_string_lossy(),
         "isLauncher": app.is_launcher,
+        // the injected overlay (omnibox dropdown, save bubble, toasts) themes
+        // itself from these two — omitting them left a light dropdown on dark
+        // pages and labelled every engine row "web"
+        "dark": app.theme() == "dark",
+        "engineLabel": jbl::ENGINES
+            .iter()
+            .find(|(k, _, _)| *k == app.engine())
+            .map(|(_, l, _)| *l)
+            .unwrap_or("web"),
     })
     .to_string()
 }
@@ -435,8 +471,6 @@ enum UserEvent {
     VpnTick,
     /// VPN state changed (connected / disconnected) — windows may need rebuild
     VpnChanged,
-    /// open a browser window focused on the VPN dock (from the launcher)
-    OpenVpn,
     /// a tab finished a download (hwnd, file name, ok)
     DownloadDone(u64, String, bool),
     /// jar creation finished on the background thread (name, color); the
@@ -538,8 +572,12 @@ fn main() {
                 std::env::set_var(k, "1");
             }
         }
-        // prefer X11: Wayland's gtk webkit path is the flaky one on Ubuntu 24+
-        if std::env::var_os("GDK_BACKEND").is_none() {
+        // prefer X11 (Wayland's gtk webkit path is the flaky one on Ubuntu
+        // 24+) — but ONLY when there is no Wayland session: forcing x11 on a
+        // Wayland-only machine meant the app could not start at all
+        if std::env::var_os("GDK_BACKEND").is_none()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
             std::env::set_var("GDK_BACKEND", "x11");
         }
     }
@@ -547,10 +585,21 @@ fn main() {
     // log panics to a file next to the data so crash reports have a cause
     #[cfg(not(windows))]
     {
+        // the same data root the app resolves (XDG_DATA_HOME / JARBROWSER_HOME
+        // / ~/.local/share/jarbrowser) — the old code ignored XDG_DATA_HOME and
+        // wrote a second crash.log somewhere the user never looked
         let log_dir = std::env::var_os("JARBROWSER_HOME")
             .map(std::path::PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(|p| p.join("jarbrowser"))
+            })
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/jarbrowser")))
             .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let _ = std::fs::create_dir_all(&log_dir);
         let log_path = log_dir.join("crash.log");
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -591,9 +640,11 @@ fn main() {
     init_proxy(&proxy);
 
     // poll thread: push VpnTick every second while a tunnel exists, and
-    // fire VpnChanged on the connecting -> connected transition so every
-    // browser tab is rebuilt WITH the proxy (the disconnect path fires it
-    // directly from the IPC handler).
+    // fire VpnChanged when the PROXY availability flips (connected <-> not),
+    // so every browser tab is rebuilt with — or without — the SOCKS5 route.
+    // (Firing on every state string change rebuilt every page twice per
+    // connect — once for "connecting", once for "connected" — and again on
+    // a failed attempt, destroying scroll position, forms and video state.)
     {
         let proxy2 = proxy.clone();
         let vpn2 = vpn.clone();
@@ -606,21 +657,20 @@ fn main() {
         std::thread::Builder::new()
             .name("jarb-vpn-poll".into())
             .spawn(move || {
-                let mut last_state = String::new();
+                let mut last_proxy_up = false;
                 let mut last_shelf: u64 = jbl::shelf_signature(&app2);
                 let mut shelf_ticker = 0u32;
                 loop {
                     if let Some(h) = vpn2.current() {
                         let st = h.status();
                         let _ = proxy2.send_event(UserEvent::VpnTick);
-                        if st.state != last_state {
-                            // off->connecting->connected (or error): the window
-                            // layer needs to know for status + proxy rebuild
+                        let up = st.state == "connected" && h.socks_port() != 0;
+                        if up != last_proxy_up {
+                            last_proxy_up = up;
                             let _ = proxy2.send_event(UserEvent::VpnChanged);
-                            last_state = st.state.clone();
                         }
-                    } else if !last_state.is_empty() {
-                        last_state.clear();
+                    } else if last_proxy_up {
+                        last_proxy_up = false;
                     }
                     // every ~2s: re-fingerprint the jar folder (a jar was
                     // sealed by this launcher, or copied in / deleted from
@@ -645,6 +695,14 @@ fn main() {
 
     let mut ctx = WebContext::new(Some(app.wv2.clone()));
     let mut wins: HashMap<WindowId, Win> = HashMap::new();
+
+    // Windows can't rewrite the resources of a RUNNING exe (sharing
+    // violation), so a launcher self-recolor records the wanted icon and we
+    // stamp it here, before the window exists.
+    #[cfg(windows)]
+    if app.is_launcher {
+        apply_pending_launcher_icon(&app);
+    }
 
     // auto-connect the most recent saved config when enabled in settings
     if app.settings().vpn_auto_connect {
@@ -797,7 +855,13 @@ fn main() {
                 for w in wins.values_mut() {
                     if w.is_launcher {
                         reload_launcher(&app, w, None);
-                        toast(&w.chrome, &format!("\u{201c}{}\u{201d} got a new jar color", name), true);
+                        let mut msg = format!("\u{201c}{}\u{201d} got a new jar color", name);
+                        if name.eq_ignore_ascii_case(&app.name)
+                            && app.settings().launcher_icon_color.is_some()
+                        {
+                            msg.push_str(" — the exe icon updates on the next launch");
+                        }
+                        toast(&w.chrome, &msg, true);
                         break;
                     }
                 }
@@ -820,7 +884,22 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Launch(name)) => {
-                let exe = jbl::exe_file(&app.exe_dir, &name);
+                // a double-click on the Launch button sends `launch` twice
+                // (two clicks) — only the first one may open a window
+                {
+                    static LAST: std::sync::Mutex<(u128, String)> =
+                        std::sync::Mutex::new((0, String::new()));
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let mut last = LAST.lock().unwrap();
+                    if last.1 == name && now.saturating_sub(last.0) < 700 {
+                        return;
+                    }
+                    *last = (now, name.clone());
+                }
+                let exe = jbl::exe_file(&app.jars_dir, &name);
                 if exe.exists() {
                     if let Err(e) = Command::new(&exe).spawn() {
                         for w in wins.values() {
@@ -958,38 +1037,6 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::OpenVpn) => {
-                // any open browser window -> open its VPN dock there; the
-                // launcher alone -> open a browser window with the dock up
-                if let Some((wid, _)) = wins
-                    .iter()
-                    .find(|(_, w)| !w.is_launcher)
-                    .map(|(k, _)| (*k, ()))
-                {
-                    let vpn2 = vpn.clone();
-                    if let Some(w) = wins.get_mut(&wid) {
-                        if w.vpn_dock.is_none() {
-                            w.open_vpn_dock(&mut ctx, &app, &vpn2);
-                        }
-                        // the VPN button was pressed in the LAUNCHER — bring
-                        // the browser window it acted on to the front, or the
-                        // dock opens behind the launcher and looks broken
-                        w.window.set_focus();
-                    }
-                } else {
-                    // no browser window: open one whose VPN dock is up
-                    set_vpn_socks(
-                        current_vpn_proxy(&vpn).map(|p| match p {
-                            ProxyConfig::Socks5(e) => (e.host, e.port),
-                            _ => unreachable!(),
-                        }),
-                    );
-                    open_browser(_el, &mut ctx, &proxy, &app, &mut wins, None);
-                    if let Some(w) = wins.values_mut().find(|w| !w.is_launcher) {
-                        w.open_vpn_dock(&mut ctx, &app, &vpn);
-                    }
-                }
-            }
             Event::WindowEvent { event: WindowEvent::Resized(_), window_id, .. } => {
                 if let Some(w) = wins.get_mut(&window_id) {
                     w.relayout();
@@ -1058,8 +1105,12 @@ fn open_launcher(
         .with_window_icon(window_icon(app))
         .build(el)
         .unwrap_or_else(|e| {
-            eprintln!("[jarbrowser] launcher window failed: {}", e);
-            std::process::exit(1);
+            // a release Windows build has no console: eprintln! here meant a
+            // silent death with no dialog and no log
+            let msg = format!("JarBrowser could not create the launcher window: {}", e);
+            eprintln!("[jarbrowser] {}", msg);
+            app.log(&msg);
+            fatal(&msg)
         });
 
     let wid = window.id();
@@ -1089,10 +1140,13 @@ fn open_launcher(
             is_launcher: true,
             pending_tab: None,
             vpn_dock: None,
-            vpn_dock_was_open: false,
             pending_dock: None,
-            shelf_sig: 0,
+            // NOT 0: a zero signature made the first window focus always
+            // "change" and reload the page mid-click
+            shelf_sig: jbl::shelf_signature(app),
             suggest_q: String::new(),
+            tabs_proxy: None,
+            tabs_sent: String::new(),
         },
     );
 }
@@ -1112,8 +1166,10 @@ fn open_browser(
         .with_window_icon(window_icon(app))
         .build(el)
         .unwrap_or_else(|e| {
-            eprintln!("[jarbrowser] browser window failed: {}", e);
-            std::process::exit(1);
+            let msg = format!("JarBrowser could not create the browser window: {}", e);
+            eprintln!("[jarbrowser] {}", msg);
+            app.log(&msg);
+            fatal(&msg)
         });
 
     let wid = window.id();
@@ -1145,10 +1201,11 @@ fn open_browser(
         is_launcher: false,
         pending_tab: None,
         vpn_dock: None,
-        vpn_dock_was_open: false,
         pending_dock: None,
         shelf_sig: jbl::shelf_signature(app),
         suggest_q: String::new(),
+        tabs_proxy: None,
+        tabs_sent: String::new(),
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -1242,16 +1299,10 @@ fn chrome_msg(
             };
             if !html.is_empty() {
                 // sections render INSIDE the launcher webview: replace the
-                // host div's content, not the whole document (keeps the nav)
-                let js = format!(
-                    "(function(){{var h=document.getElementById('sec-{}');                     if(h){{h.innerHTML={};h.classList.remove('secload');}}}})();",
-                    page,
-                    serde_json::to_string(&html).unwrap_or_default()
-                );
-                eval(&w.chrome, &js);
-                // re-run identity + binding for the freshly injected DOM
-                eval(&w.chrome, &ui::identity_js(app));
-                eval(&w.chrome, "if(window.JarBrowser)JarBrowser.bind(document);");
+                // host div's content, not the whole document (keeps the nav).
+                // The payload is scoped CSS + script-free markup + the
+                // scripts to re-create — see ui::split_page for why.
+                eval(&w.chrome, &ui::inject_section_js(page, &ui::section_payload(&html, &format!("#sec-{}", page))));
             }
         }
         "vpnauto" => {
@@ -1284,10 +1335,10 @@ fn chrome_msg(
             eval(&w.chrome, &js);
             toast(&w.chrome, "Downloads folder saved", true);
         }
-        "openbrowsers" => open_folder(&app.exe_dir),
+        "openbrowsers" => open_folder(&app.jars_dir),
         "opendownloads" => open_folder(&app.downloads_dir()),
         "copybrowsers" => {
-            let p = app.exe_dir.to_string_lossy().to_string();
+            let p = app.jars_dir.to_string_lossy().to_string();
             let js = format!(
                 "if(navigator.clipboard)navigator.clipboard.writeText({});",
                 serde_json::to_string(&p).unwrap_or_default()
@@ -1307,6 +1358,51 @@ fn chrome_msg(
                     // reload regardless: a rejected name must visibly revert
                     reload_launcher(app, w, None);
                     toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
+                }
+            }
+        }
+        "editjar" => {
+            // rename + recolor in one shot. The panel used to send `rename`
+            // then `setcolor` with the NEW name optimistically, so a rejected
+            // rename (name taken, exe locked) made the recolor fail too and
+            // the user lost their color change with a confusing toast.
+            let old_name = str_of("name").to_string();
+            let want = str_of("newname").to_string();
+            let color = v.get("color").and_then(|c| c.as_u64()).map(|c| c as usize);
+            let renamed = if want.trim().is_empty() || want == old_name {
+                Ok(old_name.clone())
+            } else {
+                match jbl::rename_instance(app, &old_name, &want, &icon_swapper) {
+                    Ok(n) => Ok(n),
+                    Err(e) => {
+                        reload_launcher(app, w, None);
+                        toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
+                        Err(e)
+                    }
+                }
+            };
+            let Ok(final_name) = renamed else { return };
+            match color {
+                Some(c) => {
+                    let proxy_bg = proxy.clone();
+                    let app2 = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = proxy_bg.send_event(match jbl::set_instance_color(
+                            &app2,
+                            &final_name,
+                            c,
+                            &icon_swapper,
+                        ) {
+                            Ok(()) => UserEvent::RecolorDone(final_name),
+                            Err(e) => UserEvent::CreateFailed(e),
+                        });
+                    });
+                }
+                None => {
+                    reload_launcher(app, w, None);
+                    if want != old_name {
+                        toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d}", final_name), true);
+                    }
                 }
             }
         }
@@ -1333,8 +1429,11 @@ fn chrome_msg(
         // ---- VPN ----
         "vpnopen" => {
             if w.is_launcher {
-                // launcher button: open/focus a browser window on the VPN dock
-                let _ = proxy.send_event(UserEvent::OpenVpn);
+                // nothing in the launcher sends this any more (the VPN nav
+                // opens the section) — focus the section instead of the old
+                // OpenVpn path, which spawned a browser window using the
+                // LAUNCHER's own App (shared profile, isLauncher:true)
+                eval(&w.chrome, "document.getElementById('secnav')                 .querySelector('[data-sec=vpn]').click();");
             } else {
                 // a browser page (newtab quick button, dock command): open
                 // THIS window's dock — never toggle it closed from a page
@@ -1394,7 +1493,13 @@ fn chrome_msg(
             }
         }
         "vpndelete" => {
-            vpn.delete_config(str_of("name"));
+            // exact fingerprint — a name-only delete removed every server
+            // sharing that name (and never matched names containing ':')
+            let key = str_of("key");
+            if key.is_empty() {
+                return;
+            }
+            vpn.delete_config(key);
             if w.is_launcher {
                 refresh_launcher_vpn(app, vpn, w);
             } else {
@@ -1403,13 +1508,7 @@ fn chrome_msg(
             }
         }
         "vpnconnectsaved" => {
-            let name = str_of("name");
-            let raw = vpn
-                .configs()
-                .into_iter()
-                .find(|(k, _)| k.split(':').next() == Some(name))
-                .map(|(_, r)| r)
-                .unwrap_or_default();
+            let raw = vpn.find_config(str_of("key")).unwrap_or_default();
             if raw.is_empty() {
                 toast(&w.chrome, "Config not found", false);
                 return;
@@ -1470,6 +1569,18 @@ fn chrome_msg(
             if let Some(t) = w.tabs.get(w.active) {
                 eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.suggest({});", payload));
             }
+            // mirror it into the chrome strip too: the strip owns the arrow
+            // keys, and it only knew about suggestions once the NETWORK half
+            // came back (so arrow-key navigation was dead offline, and dead
+            // for the first few hundred ms of every keystroke)
+            eval(
+                &w.chrome,
+                &format!(
+                    "if(window.JarChrome)JarChrome.setSuggest({},{});",
+                    jstr(&q),
+                    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+                ),
+            );
             // network half: the engine's autocomplete, through the tunnel
             // when one is up (it is often the only way to reach it)
             let engine = app.engine();
@@ -1502,6 +1613,9 @@ fn chrome_msg(
             }
         }
         "sugclose" => {
+            // clear the pending query too: a network reply that lands after
+            // Escape/blur used to re-open the dropdown over the page
+            w.suggest_q.clear();
             if let Some(t) = w.tabs.get(w.active) {
                 eval(&t.wv, "if(window.JarBrowser)JarBrowser.suggest(null);");
             }
@@ -1551,6 +1665,8 @@ fn chrome_msg(
             if raw.trim().is_empty() {
                 return;
             }
+            // any in-flight suggestion reply is stale now
+            w.suggest_q.clear();
             let url = match jbl::classify_input(raw) {
                 jbl::Target::Url(u) => u,
                 jbl::Target::Search(q) => jbl::search_url(&app.engine(), &q),
@@ -1577,6 +1693,18 @@ fn chrome_msg(
         }
         "home" => {
             w.render_internal(app, ui::newtab_page(app), "New Tab");
+        }
+        "copytext" => {
+            // the launcher's own "Copy link" buttons (VPN config rows)
+            let text = str_of("text");
+            if !text.is_empty() {
+                eval(&w.chrome, &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(text)));
+            }
+        }
+        "focusomni" => {
+            // Ctrl+L forwarded from the active tab: the chrome strip owns the
+            // omnibox, so ask it to take focus and select the URL
+            eval(&w.chrome, "if(window.JarChrome)JarChrome.focusOmni();");
         }
 
         // ---- tabs ----
@@ -1647,7 +1775,9 @@ fn chrome_msg(
             let user = str_of("user");
             let pass = str_of("pass");
             if host.is_empty() || pass.is_empty() {
-                eval(&w.chrome, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
+                if let Some(wv) = w.page_wv() {
+                    eval(wv, "if(window.__jarbAF)__jarbAF.error('Site and password are required.');");
+                }
                 return;
             }
             // host_of handles bare hosts AND full URLs — prefixing https://
@@ -1669,10 +1799,12 @@ fn chrome_msg(
                     toast(&w.chrome, &format!("Saved login for {}", host), true);
                 }
                 Err(e) => {
-                    eval(&w.chrome, &format!(
-                        "if(window.__jarbAF)__jarbAF.error({});",
-                        jstr(&e)
-                    ));
+                    if let Some(wv) = w.page_wv() {
+                        eval(wv, &format!(
+                            "if(window.__jarbAF)__jarbAF.error({});",
+                            jstr(&e)
+                        ));
+                    }
                 }
             }
         }
@@ -1690,9 +1822,9 @@ fn chrome_msg(
                 let user = if e.user == "(manual)" { String::new() } else { e.user.clone() };
                 if user.is_empty() {
                     toast(&w.chrome, "No username saved for this login", false);
-                } else {
+                } else if let Some(wv) = w.page_wv() {
                     eval(
-                        &w.chrome,
+                        wv,
                         &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(&user)),
                     );
                 }
@@ -1702,10 +1834,14 @@ fn chrome_msg(
             let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
             if let Some(e) = app.vault().get(idx) {
                 match decrypt_pw(&e.enc) {
-                    Ok(plain) => eval(
-                        &w.chrome,
-                        &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(&plain)),
-                    ),
+                    Ok(plain) => {
+                        if let Some(wv) = w.page_wv() {
+                            eval(
+                                wv,
+                                &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(&plain)),
+                            );
+                        }
+                    }
                     Err(e) => toast(&w.chrome, &format!("Decrypt failed: {}", e), false),
                 }
             }
@@ -1714,13 +1850,17 @@ fn chrome_msg(
             let idx = v.get("idx").and_then(|c| c.as_u64()).unwrap_or(0) as usize;
             if let Some(e) = app.vault().get(idx) {
                 match decrypt_pw(&e.enc) {
-                    Ok(plain) => eval(
-                        &w.chrome,
-                        &format!(
-                            "if(window.JarBrowser)JarBrowser.revealPass({},{});",
-                            idx, jstr(&plain)
-                        ),
-                    ),
+                    Ok(plain) => {
+                        if let Some(wv) = w.page_wv() {
+                            eval(
+                                wv,
+                                &format!(
+                                    "if(window.JarBrowser)JarBrowser.revealPass({},{});",
+                                    idx, jstr(&plain)
+                                ),
+                            );
+                        }
+                    }
                     Err(e) => toast(&w.chrome, &format!("Decrypt failed: {}", e), false),
                 }
             }
@@ -1728,10 +1868,20 @@ fn chrome_msg(
 
         // ---- settings / site data ----
         "clearcookies" => {
+            let mut failed = 0usize;
             for t in &w.tabs {
-                let _ = t.wv.clear_all_browsing_data();
+                if t.wv.clear_all_browsing_data().is_err() {
+                    failed += 1;
+                }
             }
-            toast(&w.chrome, "All cookies & site data cleared for this browser", true);
+            if failed > 0 && failed == w.tabs.len() {
+                // WebKitGTK has no "clear everything" call in some versions —
+                // claiming success there would be a lie the user finds out
+                // about at the next login
+                toast(&w.chrome, "This webview cannot clear site data — remove the jar's profile folder instead", false);
+            } else {
+                toast(&w.chrome, "All cookies & site data cleared for this browser", true);
+            }
             app.log("cleared all browsing data");
         }
         "clearsite" => {
@@ -1741,7 +1891,11 @@ fn chrome_msg(
                 if let Ok(cks) = t.wv.cookies() {
                     for ck in cks.iter() {
                         let dom = ck.domain().unwrap_or("").trim_start_matches('.');
-                        if dom == host || host.ends_with(&format!(".{}", dom)) {
+                        // the cookie may sit on the host OR on any of its
+                        // subdomains (accounts.example.com for example.com) —
+                        // the old `host.ends_with("." + dom)` only matched
+                        // parent-domain cookies and left the rest behind
+                        if dom == host || dom.ends_with(&format!(".{}", host)) {
                             let _ = t.wv.delete_cookie(ck);
                             removed += 1;
                         }
@@ -1751,7 +1905,7 @@ fn chrome_msg(
             toast(
                 &w.chrome,
                 &format!("Removed {} cookie(s) for {}", removed, host),
-                true,
+                removed > 0,
             );
             let cookies = collect_cookies(w);
             w.render_internal(app, ui::sitedata_page(app, &cookies), "Site Data");
@@ -1817,9 +1971,18 @@ fn rebuild_all_tabs(
     app: &jbl::App,
     wins: &mut HashMap<WindowId, Win>,
 ) {
-    let _ = current_vpn_proxy(vpn); // state read for logging only
+    let want = current_vpn_proxy(vpn).map(|p| match p {
+        ProxyConfig::Socks5(e) => (e.host, e.port),
+        _ => unreachable!(),
+    });
     for w in wins.values_mut() {
         if w.is_launcher {
+            continue;
+        }
+        if w.tabs_proxy == want {
+            // the tabs already route exactly like the tunnel wants (a
+            // duplicate VpnChanged, or a state change that never touched the
+            // proxy) — rebuilding here would reload every page for nothing
             continue;
         }
         // snapshot what each tab WAS (url + title identify internal pages)
@@ -1863,23 +2026,17 @@ fn rebuild_all_tabs(
     }
 }
 
-/// Re-render the launcher's VPN section in place (keeps the nav + jars).
-fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
-    let html = jbl::launcher_vpn::launcher_vpn_page(app, vpn);
-    let js = format!(
-        "(function(){{var h=document.getElementById('sec-vpn');         if(h){{h.innerHTML={};h.classList.remove('secload');h.dataset.loaded='1';}}}})();",
-        serde_json::to_string(&html).unwrap_or_default()
-    );
-    eval(&w.chrome, &js);
-    eval(&w.chrome, &ui::identity_js(app));
-    eval(&w.chrome, "if(window.JarBrowser)JarBrowser.bind(document);");
-}
-
 /// Re-render a browser window's VPN dock in place (after connect changes).
 fn refresh_dock(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
     if let Some(d) = &w.vpn_dock {
         let _ = d.load_html(&jbl::vpn_page::vpn_page(app, vpn));
     }
+}
+
+/// Re-render the launcher's VPN section in place (keeps the nav + jars).
+fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut Win) {
+    let html = jbl::launcher_vpn::launcher_vpn_page(app, vpn);
+    eval(&w.chrome, &ui::inject_section_js("vpn", &ui::section_payload(&html, "#sec-vpn")));
 }
 
 fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
@@ -1952,23 +2109,37 @@ fn engine_suggest_url(engine: &str, q: &str) -> Option<String> {
     })
 }
 
-/// `[q, [s1, s2, ...]]` -> the suggestion strings (capped at 8).
+/// Engine autocomplete -> suggestion rows (capped at 8). Two shapes exist:
+///  * `[query, ["s1", "s2", …]]` — Google / Bing / YouTube / Wikipedia
+///  * `[{"phrase": "s1"}, …]` — DuckDuckGo (its rows used to be dropped, so
+///    picking DuckDuckGo silently gave no network suggestions at all)
 fn parse_suggest_json(body: &str) -> Vec<SugItem> {
     let v: serde_json::Value = match serde_json::from_str(body) {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
-    v.get(1)
-        .and_then(|l| l.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .take(8)
-                .map(|s| SugItem { t: s.to_string(), u: String::new(), k: "net" })
-                .collect()
-        })
-        .unwrap_or_default()
+    let row = |s: &str| SugItem { t: s.to_string(), u: String::new(), k: "net" };
+    let from_strings = |arr: &Vec<serde_json::Value>| -> Vec<SugItem> {
+        arr.iter()
+            .filter_map(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .take(8)
+            .map(row)
+            .collect()
+    };
+    if let Some(arr) = v.get(1).and_then(|l| l.as_array()) {
+        return from_strings(arr);
+    }
+    if let Some(arr) = v.as_array() {
+        return arr
+            .iter()
+            .filter_map(|x| x.get("phrase").and_then(|p| p.as_str()))
+            .filter(|s| !s.trim().is_empty())
+            .take(8)
+            .map(row)
+            .collect();
+    }
+    Vec::new()
 }
 
 fn collect_cookies(w: &Win) -> Vec<(String, String, bool)> {
@@ -2016,6 +2187,56 @@ fn tab_msg(
         None => return,
     };
 
+    // ---- origin gate ----
+    // USER_JS (and therefore window.ipc) is injected into EVERY tab, including
+    // remote pages, so any website can post arbitrary IPC. Internal pages have
+    // an empty tab.url; a web page never does. Privileged commands are only
+    // honored for internal pages — otherwise a hostile site could wipe the
+    // vault/cookies/history, overwrite saved logins for another host, delete
+    // VPN configs or point the tunnel at its own server.
+    let internal = tab_url.trim().is_empty();
+    if !internal && !matches!(cmd, "pwdcap" | "pwdsave" | "pwdnever" | "pwdused" | "navigate"
+        | "suggest" | "sugsel" | "sugclose" | "hotkey" | "vpnopen") {
+        app.log(&format!("blocked \"{}\" from a web page", cmd));
+        return;
+    }
+
+    // keyboard shortcuts forwarded by USER_JS: the chrome strip owns the real
+    // handlers, but focus lives in the tab webview most of the time, so the
+    // documented shortcuts (Ctrl+T/W/H/J/P/R/L, Ctrl+Tab, Alt+arrows) were
+    // dead unless the omnibox happened to have focus.
+    if cmd == "hotkey" {
+        let key = str_of("k");
+        let dir = v.get("dir").and_then(|c| c.as_i64()).unwrap_or(1);
+        let payload = match key {
+            "t" => "{\"cmd\":\"newtab\"}",
+            // close the tab that sent the hotkey (chrome_msg's closetab
+            // defaults to index 0 without an explicit idx)
+            "w" => &format!("{{\"cmd\":\"closetab\",\"idx\":{}}}", idx),
+            "j" => "{\"cmd\":\"vault\"}",
+            "h" => "{\"cmd\":\"history\"}",
+            "p" => "{\"cmd\":\"vpntoggle\"}",
+            "r" => "{\"cmd\":\"reload\"}",
+            "l" => "{\"cmd\":\"focusomni\"}",
+            "tab" => {
+                let d = if dir < 0 { -1 } else { 1 };
+                if d < 0 { "{\"cmd\":\"nexttab\",\"dir\":-1}" } else { "{\"cmd\":\"nexttab\",\"dir\":1}" }
+            }
+            "back" => "{\"cmd\":\"back\"}",
+            "fwd" => "{\"cmd\":\"forward\"}",
+            _ => return,
+        };
+        let (vpn, vpn_rt) = vpn_ctx();
+        let proxy = current_proxy();
+        if let Some(w) = wins.get_mut(&wid) {
+            let prev = w.active;
+            w.active = idx;
+            chrome_msg(app, &proxy, &vpn, &vpn_rt, w, wid, payload);
+            w.active = prev;
+        }
+        return;
+    }
+
     // internal-page commands re-dispatch through the chrome handler
     match cmd {
         "navigate" => {
@@ -2042,9 +2263,17 @@ fn tab_msg(
             }
             app.set_engine(engine);
             if let Some(w) = wins.get_mut(&wid) {
+                // re-render the page the chip lives on (Settings / New Tab) —
+                // always loading the start page used to kick the user out of
+                // Settings the moment they picked an engine
+                let title = w.tabs.get(idx).map(|t| t.title.clone()).unwrap_or_default();
+                let page = match title.as_str() {
+                    "Settings" => ui::settings_page(app),
+                    _ => ui::newtab_page(app),
+                };
                 if let Some(tab) = w.tabs.get_mut(idx) {
-                    let _ = tab.wv.load_html(&ui::newtab_page(app));
-                    tab.title = "New Tab".to_string();
+                    let _ = tab.wv.load_html(&page);
+                    tab.title = if title == "Settings" { "Settings".into() } else { "New Tab".into() };
                     tab.url = String::new();
                 }
                 w.sync_tabs();
@@ -2062,7 +2291,13 @@ fn tab_msg(
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {
+                // act on the SENDING tab: chrome_msg works on w.active, and a
+                // click that lands right after a tab switch must not re-render
+                // (or paint the suggestion overlay into) a different tab
+                let prev = w.active;
+                w.active = idx;
                 chrome_msg(app, &proxy, &vpn, &vpn_rt, w, wid, payload);
+                w.active = prev;
             }
             return;
         }
@@ -2098,7 +2333,10 @@ fn tab_msg(
             );
         }
         "pwdsave" => {
-            let url = str_of("url");
+            // the host comes from the TAB's own url, never from the payload:
+            // a web page must not be able to write (or overwrite) a vault
+            // entry for some other site
+            let url = if tab_url.trim().is_empty() { str_of("url") } else { tab_url };
             let host = jbl::host_of(url);
             let pass = str_of("pass");
             if host.is_empty() || pass.is_empty() {
@@ -2122,11 +2360,13 @@ fn tab_msg(
             }
         }
         "pwdnever" => {
-            app.never_save_add(&jbl::host_of(str_of("url")));
+            let url = if tab_url.trim().is_empty() { str_of("url") } else { tab_url };
+            app.never_save_add(&jbl::host_of(url));
             toast(&w.chrome, "Never save passwords for this site", true);
         }
         "pwdused" => {
-            let host = jbl::host_of(str_of("url"));
+            let url = if tab_url.trim().is_empty() { str_of("url") } else { tab_url };
+            let host = jbl::host_of(url);
             let mut vs = app.vault();
             if let Some(e) = vs.iter_mut().find(|e| e.host == host) {
                 e.used = jbl::now();
@@ -2151,6 +2391,24 @@ fn icon_swapper(path: &std::path::Path, color: usize) -> Result<(), String> {
     }
 }
 
+/// Stamp a deferred launcher self-recolor (see Settings.launcher_icon_color):
+/// Windows refuses to rewrite the resources of a running exe, so the icon
+/// lands here, before the window exists.
+#[cfg(windows)]
+fn apply_pending_launcher_icon(app: &jbl::App) {
+    let mut s = app.settings();
+    let Some(c) = s.launcher_icon_color else {
+        return;
+    };
+    match icon_swapper(&app.exe_path, c) {
+        Ok(()) => {
+            s.launcher_icon_color = None;
+            app.settings_save(&s);
+        }
+        Err(e) => eprintln!("[jarbrowser] deferred launcher icon: {}", e),
+    }
+}
+
 #[cfg(windows)]
 fn open_folder(path: &std::path::Path) {
     use windows::core::PCWSTR;
@@ -2162,7 +2420,9 @@ fn open_folder(path: &std::path::Path) {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
-        let _ = ShellExecuteW(
+        // <= 32 is an error code, not a handle: ignoring it made "Open folder"
+        // fail with no feedback at all
+        let r = ShellExecuteW(
             None,
             windows::core::w!("open"),
             PCWSTR(wide.as_ptr()),
@@ -2170,19 +2430,27 @@ fn open_folder(path: &std::path::Path) {
             None,
             SW_SHOWNORMAL,
         );
+        if r.0 as isize <= 32 {
+            eprintln!("[jarbrowser] ShellExecuteW failed for {} ({})", path.display(), r.0 as isize);
+        }
     }
 }
 
 #[cfg(not(windows))]
 fn open_folder(path: &std::path::Path) {
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    // spawn + drop leaves a zombie for the life of the launcher; reap it on a
+    // helper thread instead
+    let p = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("xdg-open").arg(&p).status();
+    });
 }
 
 fn webview_fatal(which: &str, e: &wry::Error) -> ! {
     #[cfg(windows)]
     {
         fatal(&format!(
-            "JarBrowser could not create the {} webview.\n\n{}\n\nOn Linux this is usually missing WebKitGTK: sudo apt install libwebkit2gtk-4.1-0",
+            "JarBrowser could not create the {} webview.\n\n{}\n\nThis is usually a missing or broken WebView2 Runtime. Install it from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
             which, e
         ))
     }
@@ -2213,9 +2481,9 @@ fn fatal(msg: &str) -> ! {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
-fn fatal(msg: &str) {
+fn fatal(msg: &str) -> ! {
     eprintln!("JarBrowser: {}", msg);
+    std::process::exit(1);
 }
 
 // ---------------------------------------------------------------- password crypto

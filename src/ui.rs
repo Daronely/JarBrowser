@@ -130,6 +130,26 @@ pub(crate) fn icon(name: &str, size: u32) -> String {
     )
 }
 
+/// Readable text color for a jar accent: near-black on light accents, white
+/// on dark ones. The dark shell hard-coded `#0c0f14` on every accent, which
+/// drops to ~2.5:1 contrast on the darker palette entries (#3B5998, #546E7A,
+/// #5C6BC0, #757575, #8D6E63) — while the light shell used `#fff` on the very
+/// same backgrounds.
+pub fn on_accent(hex: &str) -> &'static str {
+    let h = hex.trim_start_matches('#');
+    if h.len() != 6 {
+        return "#ffffff";
+    }
+    let ch = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
+    let lin = |c: f64| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let (r, g, b) = (lin(ch(0)), lin(ch(2)), lin(ch(4)));
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // contrast against white vs near-black
+    let on_white = 1.05 / (lum + 0.05);
+    let on_black = (lum + 0.05) / 0.05;
+    if on_white >= on_black { "#ffffff" } else { "#0c0f14" }
+}
+
 /// lighten a #RRGGBB hex by mixing with white (for gradients).
 fn lighten(hex: &str) -> String {
     let h = hex.trim_start_matches('#');
@@ -148,6 +168,7 @@ fn lighten(hex: &str) -> String {
 /// against the tokens themes for free (light/dark per jar).
 pub fn shell(title: &str, accent: &str, extra: &str) -> String {
     // precomputed color-mix replacements (WebKitGTK-safe)
+    let a_on = on_accent(accent);
     let a_soft = mix_hex(accent, "#FFFFFF", 0.88);
     let a_tint = mix_hex(accent, "#1B2432", 0.55);
     let a_sel = rgba_of(accent, 0.30);
@@ -189,7 +210,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg
 }}
 .btn:hover {{ background:var(--btn-hover); border-color:var(--btn-line); }}
 .btn:active {{ transform:translateY(1px); }}
-.btn.primary {{ background:var(--jb); border-color:var(--jb); color:#fff; box-shadow:0 6px 16px {a_sh}; }}
+.btn.primary {{ background:var(--jb); border-color:var(--jb); color:{a_on}; box-shadow:0 6px 16px {a_sh}; }}
 .btn.primary:hover {{ filter:brightness(1.05); }}
 .btn.ghost {{ border-color:transparent; background:transparent; color:var(--sub); }}
 .btn.ghost:hover {{ background:var(--soft); color:var(--ink); }}
@@ -207,12 +228,14 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg
         a_tint = a_tint,
         a_sel = a_sel,
         a_sh = a_sh,
+        a_on = a_on,
         extra = extra,
     )
 }
 
 pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
     let a_sel = rgba_of(accent, 0.40);
+    let a_on = on_accent(accent);
     let a_ring = rgba_of(accent, 0.16);
     let a_glow = rgba_of(accent, 0.07);
     let a_soft = mix_hex(accent, "#0d1117", 0.86);
@@ -255,7 +278,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg
 }}
 .btn:hover {{ background:var(--btn-hover); border-color:#313d51; }}
 .btn:active {{ transform:translateY(1px); }}
-.btn.primary {{ background:var(--jb); border-color:var(--jb); color:#0c0f14; box-shadow:0 6px 18px -6px {a_ring}; }}
+.btn.primary {{ background:var(--jb); border-color:var(--jb); color:{a_on}; box-shadow:0 6px 18px -6px {a_ring}; }}
 .btn.primary:hover {{ filter:brightness(1.08); }}
 .btn.ghost {{ border-color:transparent; background:transparent; color:var(--sub); }}
 .btn.ghost:hover {{ background:var(--soft); color:var(--ink); }}
@@ -274,6 +297,7 @@ code {{ font-family:'Cascadia Code',Consolas,monospace; background:var(--code-bg
         a_sel = a_sel,
         a_ring = a_ring,
         a_glow = a_glow,
+        a_on = a_on,
         extra = extra,
     )
 }
@@ -284,6 +308,187 @@ pub fn shell_themed(app: &jbl::App, title: &str, accent: &str, extra: &str) -> S
         "dark" => shell_dark(title, accent, extra),
         _ => shell(title, accent, extra),
     }
+}
+
+// ----------------------------------------------------- lazy section injection
+
+/// Split a full page document into the three pieces a lazy section injection
+/// needs: its stylesheet, its body markup (scripts removed) and its scripts.
+///
+/// The launcher renders the VPN / Settings sections by assigning a whole page
+/// document to `host.innerHTML`. Two things go wrong with that:
+///  1. **scripts inserted with innerHTML never run** — every handler the
+///     section defines (Connect & save, subscription import, auto-connect,
+///     `VpnUI.push`, `SubDone`) was dead, so no config could be added from
+///     the launcher and the live stats never moved;
+///  2. the injected `<style>` lands in the launcher document and its `body`,
+///     `:root`, `.card`, `.btn` and `.empty` rules restyle the whole shelf.
+///
+/// So we inject scoped CSS + script-free markup, then re-create the scripts.
+pub fn split_page(html: &str) -> (String, String, Vec<String>) {
+    let css = between(html, "<style>", "</style>").unwrap_or_default();
+    let body = between(html, "<body>", "</body>").unwrap_or_else(|| html.to_string());
+    let mut scripts = Vec::new();
+    let mut markup = String::with_capacity(body.len());
+    let mut rest = body.as_str();
+    while let Some(start) = rest.find("<script") {
+        let (before, after) = rest.split_at(start);
+        markup.push_str(before);
+        let open_end = match after.find('>') {
+            Some(i) => i + 1,
+            None => {
+                markup.push_str(after);
+                rest = "";
+                break;
+            }
+        };
+        let inner = &after[open_end..];
+        match inner.find("</script>") {
+            Some(end) => {
+                scripts.push(inner[..end].to_string());
+                rest = &inner[end + "</script>".len()..];
+            }
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    markup.push_str(rest);
+    (css, markup, scripts)
+}
+
+fn between(hay: &str, open: &str, close: &str) -> Option<String> {
+    let s = hay.find(open)? + open.len();
+    let e = hay[s..].find(close)? + s;
+    Some(hay[s..e].to_string())
+}
+
+/// Prefix every top-level rule's selectors with `scope` (e.g. `#sec-vpn`).
+/// `html` / `body` / `:root` become the scope element itself; bare pseudo
+/// selectors get both the "on the scope" and "inside the scope" forms.
+/// At-rules (`@font-face`, `@keyframes`, `@media`) are copied verbatim.
+pub fn scope_css(css: &str, scope: &str) -> String {
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len() + 512);
+    let mut i = 0usize;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        if b[i] == b'@' {
+            while i < b.len() && b[i] != b'{' && b[i] != b';' {
+                i += 1;
+            }
+            out.push_str(&css[start..i]);
+            if i < b.len() && b[i] == b';' {
+                out.push(';');
+                i += 1;
+                continue;
+            }
+        } else {
+            while i < b.len() && b[i] != b'{' {
+                i += 1;
+            }
+            if i >= b.len() {
+                out.push_str(&css[start..]);
+                break;
+            }
+            out.push_str(&scope_selectors(&css[start..i], scope));
+        }
+        // copy the balanced block
+        let bstart = i;
+        let mut depth = 0i32;
+        while i < b.len() {
+            match b[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push_str(&css[bstart..i.min(b.len())]);
+    }
+    out
+}
+
+fn scope_selectors(sel: &str, scope: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for raw in sel.split(',') {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        let mut push = |s: String| {
+            if !parts.contains(&s) {
+                parts.push(s);
+            }
+        };
+        if lower == "html" || lower == "body" || lower == ":root" {
+            push(scope.to_string());
+        } else if t.starts_with(':') {
+            // `::selection`, `:focus-visible`, `::-webkit-scrollbar`…
+            push(format!("{}{}", scope, t));
+            push(format!("{} {}", scope, t));
+        } else {
+            push(format!("{} {}", scope, t));
+        }
+    }
+    parts.join(",")
+}
+
+/// The JS that swaps a lazily-loaded launcher section in place.
+/// `payload` is `ui::section_payload` output: scoped CSS, script-free markup
+/// and the section's own scripts. The scripts MUST be re-created as real
+/// <script> elements — markup assigned to innerHTML never executes them, which
+/// is why "Connect & save", the subscription import, auto-connect and the
+/// live stats were all dead in the launcher.
+pub fn inject_section_js(page: &str, payload: &str) -> String {
+    format!(
+        "(function(){{
+  var p={payload};
+  var host=document.getElementById('sec-{page}');
+  if(!host) return;
+  var sid='sec-css-{page}';
+  var st=document.getElementById(sid);
+  if(!st){{ st=document.createElement('style'); st.id=sid; document.head.appendChild(st); }}
+  st.textContent=p.css;
+  host.innerHTML=p.body;
+  host.classList.remove('secload');
+  host.dataset.loaded='1';
+  for(var i=0;i<p.scripts.length;i++){{
+    var s=document.createElement('script');
+    s.textContent=p.scripts[i];
+    document.body.appendChild(s);
+  }}
+}})();",
+        payload = payload,
+        page = page
+    )
+}
+
+
+/// A JSON payload `{css, body, scripts}` for the section-injection snippet in
+/// main.rs (the CSS is already scoped to `scope`).
+pub fn section_payload(html: &str, scope: &str) -> String {
+    let (css, body, scripts) = split_page(html);
+    serde_json::json!({
+        "css": scope_css(&css, scope),
+        "body": body,
+        "scripts": scripts,
+    })
+    .to_string()
 }
 
 pub fn identity_js(app: &jbl::App) -> String {
@@ -351,9 +556,9 @@ nav.sections button { display:inline-flex; align-items:center; gap:9px; padding:
   font-size:13.5px; font-weight:640; color:#8b98ab; background:none; border:none; border-radius:11px;
   cursor:pointer; transition:background .15s,color .15s, transform .1s; }
 nav.sections button:hover { color:#e6edf3; background:#141a26; }
-nav.sections button.on { background:VARACC; color:#0c0f14;
+nav.sections button.on { background:VARACC; color:VARON;
   box-shadow:0 6px 22px -8px VARACCSH; }
-nav.sections button.on svg { color:#0c0f14; }
+nav.sections button.on svg { color:VARON; }
 nav.sections button:active { transform:scale(.96); }
 /* ---------- header ---------- */
 header { display:flex; align-items:center; gap:18px; margin-bottom:26px; }
@@ -368,7 +573,7 @@ header .grow { flex:1; }
   font:inherit; font-weight:620; transition:transform .12s, filter .15s, box-shadow .15s, background .15s; }
 .btn:active { transform:scale(.96); }
 .btn.create { background:linear-gradient(160deg, VARACCL, VARACC);
-  color:#131318; padding:13px 24px; font-size:14px; font-weight:800;
+  color:VARON; padding:13px 24px; font-size:14px; font-weight:800;
   box-shadow:0 10px 30px -8px VARACCSH; }
 .btn.create:hover { filter:brightness(1.09); box-shadow:0 14px 38px -8px VARACCSH; transform:translateY(-1px); }
 .btn.create.busy { opacity:.7; pointer-events:none; }
@@ -519,6 +724,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
         .replace("VARACCSH2", &rgba_of(accent, 0.13))
         .replace("VARACCSH", &rgba_of(accent, 0.38))
         .replace("VARACCL", &lighten(accent))
+        .replace("VARON", on_accent(accent))
         .replace("VARACC", accent);
 
     // ---- cards ----
@@ -545,7 +751,8 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
                 let hex = jbl::PALETTE[ci];
                 let on = if ci == inst.color { " on" } else { "" };
                 format!(
-                    r#"<button class="sw{on}" style="background:{hex}" data-color="{ci}" title="{hex}"></button>"#
+                    r#"<button class="sw{on}" type="button" style="background:{hex}" data-color="{ci}" title="{hex}" aria-label="Jar color {hex}" aria-pressed="{pressed}"></button>"#,
+                    pressed = if ci == inst.color { "true" } else { "false" }
                 )
             })
             .collect();
@@ -595,7 +802,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div class="ph">
     <div class="glyph" id="p-glyph">{jar}</div>
     <div><div class="tt">{n}</div><div class="st">jar · color {ci}</div></div>
-    <button class="pclose" id="p-close" title="Close">{ix}</button>
+    <button class="pclose" id="p-close" type="button" title="Close (Esc)" aria-label="Close panel">{ix}</button>
   </div>
   <div class="pbody">
     <div class="field">
@@ -655,7 +862,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div id="sec-jars">
   <div class="search">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="q" type="text" placeholder="Search your jars…" autocomplete="off"/>
+    <input id="q" type="text" placeholder="Search your jars…" autocomplete="off" aria-label="Search your jars"/>
   </div>
   <div class="shelf-title"><h2>Your jars</h2><span class="cnt">{n} total</span></div>
   <div class="grid">{cards}</div>
@@ -665,7 +872,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div id="sec-settings" class="secload" data-page="settings" style="display:none"><div class="secl-spin">{ispin}</div><div>Preparing settings…</div></div>
 </div>
 <div id="veil"></div>
-<aside id="panel" aria-hidden="true"></aside>"#,
+<aside id="panel" role="dialog" aria-modal="true" aria-label="Edit jar" aria-hidden="true"></aside>"#,
         jar = jar_svg(accent, 46),
         iplus = icon("plus", 15),
         ibolt = icon("bolt", 15),
@@ -722,14 +929,20 @@ document.addEventListener('dblclick', function (e) {{
 
 // ---------------- the EDIT panel ----------------
 var panel = document.getElementById('panel'), veil = document.getElementById('veil');
-var cur = null, curColor = 0, origName = '';
+var cur = null, curColor = 0, origName = '', lastEdit = null;
+var PALETTE = [{palette_hex}];
 function openPanel(name) {{
   var tpl = document.querySelector('.ptpl[data-for="' + CSS.escape(name) + '"]');
   if (!tpl) return;
+  lastEdit = document.activeElement;
   panel.innerHTML = tpl.innerHTML;
   cur = name; origName = name;
   var card = document.querySelector('.card[data-name="' + CSS.escape(name) + '"]');
   curColor = card ? card.getAttribute('data-color') * 1 : 0;
+  // --PC drives the panel glyph gradient + the name field's focus ring; it
+  // was never set anywhere, so both declarations were invalid at computed
+  // value time and the panel rendered unstyled
+  panel.style.setProperty('--PC', PALETTE[curColor] || '#FFB020');
   panel.classList.add('on'); veil.classList.add('on');
   panel.setAttribute('aria-hidden', 'false');
   setTimeout(function () {{ var i = document.getElementById('p-name'); if (i) i.focus(); }}, 240);
@@ -738,6 +951,9 @@ function closePanel() {{
   panel.classList.remove('on'); veil.classList.remove('on');
   panel.setAttribute('aria-hidden', 'true');
   cur = null;
+  // hand focus back to the control that opened the panel
+  if (lastEdit && document.body.contains(lastEdit)) {{ try {{ lastEdit.focus(); }} catch (e) {{}} }}
+  lastEdit = null;
 }}
 document.addEventListener('click', function (e) {{
   var edit = e.target.closest ? e.target.closest('[data-edit]') : null;
@@ -756,9 +972,14 @@ panel.addEventListener('click', function (e) {{
   if (hit('#p-close') || hit('#p-cancel')) {{ closePanel(); return; }}
   var sw = hit('.sw');
   if (sw) {{
-    document.querySelectorAll('.sw').forEach(function (s) {{ s.classList.remove('on'); }});
+    document.querySelectorAll('.sw').forEach(function (s) {{ s.classList.remove('on'); s.setAttribute('aria-pressed','false'); }});
     sw.classList.add('on');
+    sw.setAttribute('aria-pressed','true');
     curColor = sw.getAttribute('data-color') * 1;
+    // live preview: the header glyph follows the picked color
+    panel.style.setProperty('--PC', PALETTE[curColor] || '#FFB020');
+    var g = document.getElementById('p-glyph');
+    if (g) {{ g.style.borderColor = PALETTE[curColor]; }}
     return;
   }}
   if (hit('#p-del')) {{
@@ -772,19 +993,16 @@ panel.addEventListener('click', function (e) {{
     var want = (document.getElementById('p-name').value || '').trim();
     var origCard = document.querySelector('.card[data-name="' + CSS.escape(origName) + '"]');
     var origColor = origCard ? origCard.getAttribute('data-color') * 1 : curColor;
-    var renamed = false;
-    if (want !== origName) {{
-      if (!/^[A-Za-z0-9_-]+$/.test(want)) {{
-        JarBrowser.toast('Name: letters, digits, - and _ only', false); return;
-      }}
-      JarBrowser.send({{ cmd: 'rename', name: origName, newname: want }});
-      renamed = true;
+    if (want !== origName && !/^[A-Za-z0-9_-]+$/.test(want)) {{
+      JarBrowser.toast('Name: letters, digits, - and _ only', false); return;
     }}
-    if (curColor !== origColor) {{
-      // after a rename the OLD name no longer exists — recolor the NEW one
-      // (Rust handles rename first, then setcolor, in event order)
-      JarBrowser.send({{ cmd: 'setcolor', name: renamed ? want : origName, color: curColor }});
-    }}
+    if (want === origName && curColor === origColor) {{ closePanel(); return; }}
+    // ONE message: Rust renames first and recolors the FINAL name. The old
+    // two-message dance (rename, then setcolor with the new name) lost the
+    // color change whenever the rename was rejected.
+    var msg = {{ cmd: 'editjar', name: origName, newname: want }};
+    if (curColor !== origColor) msg.color = curColor;
+    JarBrowser.send(msg);
     closePanel();
     return;
   }}
@@ -835,6 +1053,11 @@ setTimeout(function () {{
         page = page,
         body = body,
         ident = identity_js(app),
+        palette_hex = jbl::PALETTE
+            .iter()
+            .map(|c| format!("'{}'", c))
+            .collect::<Vec<_>>()
+            .join(","),
     )
 }
 
@@ -871,8 +1094,10 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
 .tab.on {{ background:linear-gradient(170deg,#1a2334,#171f2e); color:#e8eef6;
   box-shadow:inset 0 -2px 0 0 var(--jb), inset 0 1px 0 rgba(255,255,255,.05);
   font-weight:600; transform:none; }}
-.tab .fav {{ width:16px; height:16px; border-radius:5px; background:var(--c); opacity:.85;
-  color:#0c0f14; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0; }}
+.tab .fav {{ width:16px; height:16px; border-radius:5px; background:#2a3446; opacity:.9;
+  color:#fff; font-size:9px; font-weight:800; display:flex; align-items:center; justify-content:center; flex-shrink:0; }}
+.tab:focus-visible {{ outline:2px solid var(--jb); outline-offset:-2px; }}
+.tab .x:focus-visible {{ outline:2px solid var(--jb); outline-offset:1px; }}
 .tab .t {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.2px; }}
 .tab .x {{ width:20px; height:20px; border-radius:6px; border:none; background:transparent;
   color:#7e8ba0; flex-shrink:0; display:none; padding:0;
@@ -880,7 +1105,7 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
      flex centering, so the hover square sat off-center with the X top-left */
   align-items:center; justify-content:center; font:inherit; }}
 .tab .x svg {{ display:block; }}
-.tab:hover .x, .tab.on .x {{ display:flex; }}
+.tab:hover .x, .tab.on .x, .tab:focus-within .x {{ display:flex; }}
 .tab .x:hover {{ background:#313b4e; color:#d7dfe9; }}
 .tab .x:active {{ transform:scale(.86); }}
 #newtab {{ width:32px; height:28px; border-radius:8px; text-align:center;
@@ -943,9 +1168,9 @@ button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
     <button class="act" id="vpn" title="VPN panel (Ctrl+P)">{ivpn}</button>
     <button class="act" id="history" title="History (Ctrl+H)">{ihist}</button>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
-    <button class="act" id="theme" title="Light / dark theme">{itheme}</button>
-    <button class="act" id="settings" title="Settings">{igear}</button>
-    <button id="jarbtn" title="New tab (home page)">{jar}<span>{name}</span></button>
+    <button class="act{theme_on}" id="theme" title="Light / dark theme" aria-label="Toggle light or dark theme">{itheme}</button>
+    <button class="act" id="settings" title="Settings" aria-label="Settings">{igear}</button>
+    <button id="jarbtn" title="New tab (start page)" aria-label="New tab with the start page">{jar}<span>{name}</span></button>
   </div>
 </div>
 <script>
@@ -959,24 +1184,69 @@ var SUG=[], SUG_SEL=-1, sugTimer=null;
 function el(i){{ return document.getElementById(i); }}
 function esc(s){{ return String(s==null?'':s).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}}); }}
 function letter(u){{ try{{ var h=new URL(u).hostname.replace('www.',''); return (h[0]||'+').toUpperCase(); }}catch(e){{ return '+'; }} }}
+// stable per-host hue so every site keeps its own tab color
+function hue(u){{
+  var h=0, s='';
+  try{{ s=new URL(u).hostname; }}catch(e){{ s=String(u||''); }}
+  for (var i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%360;
+  return h;
+}}
 function closeSug(){{
   SUG=[]; SUG_SEL=-1;
   JarBrowser.send({{cmd:'sugclose'}});
 }}
 function render(){{
-  var box = el('tabs'); box.innerHTML='';
+  var box = el('tabs');
+  // PATCH the existing nodes instead of innerHTML='': a rebuild that lands
+  // between mousedown and mouseup destroys the target, so the click is
+  // swallowed and the user has to press the tab twice.
   for (var i=0;i<TABS.length;i++){{
-    var t=TABS[i], d=document.createElement('div');
-    d.className='tab'+(i===ACTIVE?' on':'');
+    var t=TABS[i], d=box.querySelectorAll('.tab')[i];
+    if(!d){{
+      d=document.createElement('div');
+      d.className='tab';
+      d.setAttribute('role','tab');
+      d.setAttribute('tabindex','0');
+      d.innerHTML='<span class="fav"></span><span class="t"></span>'+
+        '<button class="x" type="button" title="Close tab (Ctrl+W)" aria-label="Close tab">'+
+        '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
+      var nt0=el('newtab');
+      if (nt0) box.insertBefore(d, nt0); else box.appendChild(d);
+    }}
     d.setAttribute('data-i', i);
-    d.innerHTML='<span class="fav">'+letter(t.url)+'</span><span class="t">'+esc(t.title||'New Tab')+'</span><button class="x" data-x="'+i+'" title="Close tab (Ctrl+W)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
-    box.appendChild(d);
+    d.classList.toggle('on', i===ACTIVE);
+    d.setAttribute('aria-selected', i===ACTIVE ? 'true' : 'false');
+    var title = t.title || 'New Tab';
+    var fav = d.querySelector('.fav'), tt = d.querySelector('.t'), x = d.querySelector('.x');
+    if (tt.textContent !== title) tt.textContent = title;
+    var L = letter(t.url);
+    if (fav.textContent !== L) fav.textContent = L;
+    fav.style.background = 'hsl('+hue(t.url)+',48%,40%)';
+    x.setAttribute('data-x', i);
+    d.title = t.url ? (title + ' — ' + t.url) : title;
   }}
-  var nt=document.createElement('button'); nt.id='newtab'; nt.type='button'; nt.title='New tab (Ctrl+T)';
-  nt.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
-  box.appendChild(nt);
+  var extra = box.querySelectorAll('.tab');
+  for (var j=extra.length-1; j>=TABS.length; j--) box.removeChild(extra[j]);
+  if (!el('newtab')){{
+    var nt=document.createElement('button'); nt.id='newtab'; nt.type='button';
+    nt.title='New tab (Ctrl+T)'; nt.setAttribute('aria-label','New tab');
+    nt.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+    box.appendChild(nt);
+  }}
   if (document.activeElement !== el('url') && TABS[ACTIVE]) {{ el('url').value = TABS[ACTIVE].url || ''; }}
 }}
+// keyboard: a focused tab switches with Enter/Space, closes with Delete
+document.getElementById('tabs').addEventListener('keydown', function(e){{
+  var tab = e.target.closest ? e.target.closest('.tab') : null;
+  if (!tab || e.target.classList.contains('x')) return;
+  if (e.key === 'Enter' || e.key === ' ') {{
+    e.preventDefault();
+    JarBrowser.send({{cmd:'switchtab', idx:+tab.getAttribute('data-i')}});
+  }} else if (e.key === 'Delete') {{
+    e.preventDefault();
+    JarBrowser.send({{cmd:'closetab', idx:+tab.getAttribute('data-i')}});
+  }}
+}});
 JarChrome = {{
   setTabs: function (t,a) {{ TABS=t||[]; ACTIVE=a||0; render(); }},
   focusOmni: function () {{ var u=el('url'); u.focus(); u.select(); }},
@@ -1009,7 +1279,7 @@ document.addEventListener('click', function (e) {{
   if (id==='vpn') {{ JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
   if (id==='theme') {{ JarBrowser.send({{cmd:'theme'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
-  if (id==='jarbtn') {{ JarBrowser.send({{cmd:'home'}}); return; }}
+  if (id==='jarbtn') {{ JarBrowser.send({{cmd:'newtab'}}); return; }}
 }});
 // middle click on a tab closes it (Chrome muscle memory)
 document.addEventListener('mouseup', function (e) {{
@@ -1031,11 +1301,22 @@ el('url').addEventListener('keydown', function(e){{
     e.preventDefault();
     var d = e.key==='ArrowDown' ? 1 : -1;
     SUG_SEL = (SUG_SEL + d + SUG.length) % SUG.length;
-    this.value = SUG[SUG_SEL].t;
+    // a history row must fill its URL (Enter then navigates there); filling
+    // the title turned Enter into a web SEARCH for the page title
+    this.value = SUG[SUG_SEL].u || SUG[SUG_SEL].t;
     JarBrowser.send({{cmd:'sugsel', sel:SUG_SEL}});
     return;
   }}
-  if (e.key==='Enter') go();
+  if (e.key==='Enter') {{
+    if (SUG_SEL >= 0 && SUG[SUG_SEL]) {{
+      e.preventDefault();
+      var it = SUG[SUG_SEL];
+      JarBrowser.send({{cmd:'navigate', v: it.u || it.t}});
+      el('url').blur(); closeSug();
+      return;
+    }}
+    go();
+  }}
   if (e.key==='Escape') {{ // restore the real url of the active tab, blur
     e.preventDefault();
     if (TABS[ACTIVE]) el('url').value = TABS[ACTIVE].url || '';
@@ -1065,7 +1346,10 @@ document.addEventListener('keydown', function(e){{
   if (e.key!=='Enter' && e.key!==' ') return;
   var b = e.target.closest ? e.target.closest('button') : null;
   if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='history'||b.id==='theme'||b.id==='settings'||b.id==='newtab'||b.id==='jarbtn')) {{
-    if (e.key===' ') e.preventDefault();
+    // preventDefault for BOTH keys: Enter already activates a button
+    // natively, so calling click() on top of it fired every toolbar action
+    // twice (two history steps, dock open+close, theme toggled back)
+    e.preventDefault();
     b.click();
   }}
 }});
@@ -1100,6 +1384,9 @@ window.addEventListener('keydown', function(e){{
 </script></body></html>"#,
         shell = shell_dark("chrome", accent, &extra),
         ident = identity_js(app),
+        // the moon/sun must show the CURRENT state, not "switch to dark" on a
+        // jar that is already dark
+        theme_on = if app.theme() == "dark" { " on" } else { "" },
         jar = jar_svg(accent, 26),
         name = esc(&app.name),
         ivault = icon("key", 15),
@@ -1122,7 +1409,33 @@ pub fn newtab_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let engine = app.engine();
     let vault_n = app.vault().len();
-    let sites_n = app.sites().len();
+    let sites = app.sites();
+    let sites_n = sites.len();
+
+    // most-visited tiles (this jar only): the sites it actually uses
+    let mut top: Vec<&jbl::SiteEntry> = sites.iter().collect();
+    top.sort_by(|a, b| b.visits.cmp(&a.visits).then_with(|| b.last.cmp(&a.last)));
+    top.truncate(6);
+    let mut tiles = String::new();
+    for s in &top {
+        let letter = s
+            .host
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".into());
+        tiles.push_str(&format!(
+            r#"<button class="tile" data-cmd="navigate" data-v="https://{h}" title="{h} — {v} visits">
+  <span class="tg">{letter}</span><span class="tt">{h}</span><span class="tv">{v}</span>
+</button>"#,
+            h = esc(&s.host),
+            letter = esc(&letter),
+            v = s.visits,
+        ));
+    }
+    let tiles_html = if tiles.is_empty() { String::new() } else {
+        format!(r#"<div class="tiles">{tiles}</div>"#, tiles = tiles)
+    };
     let dark = app.theme() == "dark";
     let a_glow = rgba_of(accent, if dark { 0.16 } else { 0.10 });
     let a_glow2 = rgba_of(accent, if dark { 0.10 } else { 0.05 });
@@ -1165,8 +1478,19 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
   font-size:12.4px; font-weight:550; border:1px solid transparent; cursor:pointer;
   transition:background .13s, color .13s, transform .1s; }}
 .eng:hover {{ background:var(--soft-h); color:var(--ink); }}
-.eng.on {{ background:var(--jb); color:#fff; font-weight:640; box-shadow:0 6px 16px -8px {a_foc}; }}
+.eng.on {{ background:var(--jb); color:{a_on}; font-weight:640; box-shadow:0 6px 16px -8px {a_foc}; }}
 .quick {{ display:flex; gap:9px; justify-content:center; margin-top:27px; flex-wrap:wrap; }}
+.tiles {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:24px 0 0; }}
+@media (max-width:560px) {{ .tiles {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+.tile {{ display:flex; align-items:center; gap:9px; padding:9px 11px; border:1px solid var(--line);
+  border-radius:12px; background:var(--card); cursor:pointer; font:inherit; color:var(--ink);
+  text-align:left; transition:transform .13s, border-color .13s, box-shadow .13s; min-width:0; }}
+.tile:hover {{ transform:translateY(-2px); border-color:var(--jb); box-shadow:0 8px 22px -14px rgba(16,24,40,.35); }}
+.tile:active {{ transform:scale(.98); }}
+.tile .tg {{ width:26px; height:26px; border-radius:8px; flex-shrink:0; display:flex; align-items:center;
+  justify-content:center; background:var(--glyph-bg); color:var(--glyph-ink); font-weight:700; font-size:.78rem; }}
+.tile .tt {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.82rem; font-weight:560; }}
+.tile .tv {{ color:var(--sub); font-size:.68rem; flex-shrink:0; }}
 .quick .btn {{ background:var(--card); border:1px solid var(--line);
   box-shadow:0 8px 26px -16px rgba(16,24,40,.22); transition:transform .14s, box-shadow .14s, border-color .14s; }}
 .quick .btn:hover {{ transform:translateY(-2px); border-color:var(--jb); }}
@@ -1185,6 +1509,7 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
         a_glow = a_glow,
         a_glow2 = a_glow2,
         a_foc = rgba_of(accent, if dark { 0.22 } else { 0.15 }),
+        a_on = on_accent(accent),
     );
 
     format!(
@@ -1197,6 +1522,7 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
   </div>
   <div class="engines">{chips}</div>
+  {tiles}
   <div class="quick">
     <button class="btn" data-cmd="vpnopen">{ibolt} VPN</button>
     <button class="btn" data-cmd="history">{ihist} History</button>
@@ -1222,6 +1548,7 @@ document.getElementById('q').focus();
         jar = jar_svg(accent, 96),
         name = esc(&app.name),
         chips = chips,
+        tiles = tiles_html,
         vn = vault_n,
         sn = sites_n,
         data = esc(app.profile.to_string_lossy().as_ref()),
@@ -1455,7 +1782,7 @@ pub fn settings_page(app: &jbl::App) -> String {
   border:1px solid transparent; cursor:pointer; font:inherit; font-size:.88rem;
   transition:background .13s, color .13s; }
 .eng:hover { background:var(--soft-h); color:var(--ink); }
-.eng.on { background:var(--jb); color:#fff; font-weight:640; }
+.eng.on { background:var(--jb); color:VARON; font-weight:640; }
 .row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:13px 0;
   border-top:1px solid var(--line); }
 .row:first-of-type { border-top:none; }
@@ -1464,7 +1791,8 @@ pub fn settings_page(app: &jbl::App) -> String {
 .danger-zone .btn { transition:background .12s, border-color .12s, transform .1s; }
 .btn:active { transform:scale(.97); }
 .btn { margin-right:8px; }
-"#;
+"#
+    .replace("VARON", on_accent(accent));
 
     format!(
         r#"{shell}<div class="wrap">
@@ -1507,7 +1835,7 @@ pub fn settings_page(app: &jbl::App) -> String {
 {ident}
 JarBrowser.bind(document);
 </script></body></html>"#,
-        shell = shell_themed(app, "Settings", accent, extra),
+        shell = shell_themed(app, "Settings", accent, &extra),
         chips = chips,
         never = never_html,
         name = esc(&app.name),
@@ -1997,17 +2325,33 @@ pub const USER_JS: &str = r##"
 
   // ---- clipboard ----
   function copyText(s) {
+    // execCommand('copy') fails silently in an unfocused webview / without
+    // clipboard permission — the old code toasted "Copied to clipboard"
+    // anyway, so users pasted stale text and blamed the vault
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = s;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand('copy');
+        ta.remove();
+        toast(ok ? 'Copied to clipboard' : 'Could not copy — select and copy manually', !!ok);
+      } catch (e) {
+        toast('Could not copy — select and copy manually', false);
+      }
+    }
     try {
-      var ta = document.createElement('textarea');
-      ta.value = s;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      toast('Copied to clipboard', true);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(s).then(function () {
+          toast('Copied to clipboard', true);
+        }, fallback);
+        return;
+      }
     } catch (e) {}
+    fallback();
   }
 
   // ---- save bubble (Chrome-style) ----
@@ -2100,9 +2444,10 @@ pub const USER_JS: &str = r##"
   // right under the omnibox). The chrome webview owns the keyboard: arrow
   // keys move the selection via suggestSel, Escape/blur removes via
   // suggest(null), clicks navigate from HERE (this webview's ipc).
-  var sugEl = null, sugItems = [];
+  var sugEl = null, sugItems = [], sugDismiss = null;
   function sugRemove() {
     if (sugEl) { sugEl.remove(); sugEl = null; }
+    if (sugDismiss) { window.removeEventListener('scroll', sugDismiss, true); sugDismiss = null; }
     sugItems = [];
   }
   function sugIcon(k) {
@@ -2138,9 +2483,12 @@ pub const USER_JS: &str = r##"
         })(o.items[i], i);
       }
       (document.body || document.documentElement).appendChild(sugEl);
-      // auto-dismiss when the page scrolls or resizes under it
-      var dismiss = function () { sugRemove(); };
-      window.addEventListener('scroll', dismiss, { once: true, capture: true });
+      // auto-dismiss when the page scrolls under it. ONE listener per overlay
+      // (the old code added a `{once:true}` listener on every render and
+      // never removed it — hundreds of stale listeners in a long session).
+      if (sugDismiss) window.removeEventListener('scroll', sugDismiss, true);
+      sugDismiss = function () { sugRemove(); };
+      window.addEventListener('scroll', sugDismiss, true);
     } catch (err) {}
   }
   function suggestSel(sel) {
@@ -2169,7 +2517,9 @@ pub const USER_JS: &str = r##"
       // two-step delete confirmation — vpndelete included: one stray click
       // used to permanently delete a saved config with zero warning (every
       // other destructive control in the app arms first)
-      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete' || cmd === 'clearhistory') && !el.getAttribute('data-armed')) {
+      if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete'
+        || cmd === 'clearhistory' || cmd === 'clearsite' || cmd === 'delneversave')
+        && !el.getAttribute('data-armed')) {
         e.preventDefault();
         el.setAttribute('data-armed', '1');
         // innerHTML, not textContent: buttons carry inline SVG icons that
@@ -2191,6 +2541,39 @@ pub const USER_JS: &str = r##"
     });
   }
 
+  // ---- keyboard shortcuts ----
+  // The chrome strip registers the real handlers, but focus almost always
+  // lives in the tab webview (show_active() focuses it), so Ctrl+T/W/H/J/P/
+  // R/L, Ctrl+Tab and Alt+arrows were dead unless the omnibox had focus.
+  // Forward them from here; Rust maps them to the same commands.
+  document.addEventListener('keydown', function (e) {
+    try {
+      var c = e.ctrlKey || e.metaKey;
+      var k = null, dir = 1;
+      if (c && !e.altKey) {
+        if (e.key === 'Tab') { k = 'tab'; dir = e.shiftKey ? -1 : 1; }
+        else if (e.key === 't' || e.key === 'T') k = 't';
+        else if (e.key === 'w' || e.key === 'W') k = 'w';
+        else if (e.key === 'j' || e.key === 'J') k = 'j';
+        else if (e.key === 'h' || e.key === 'H') k = 'h';
+        else if (e.key === 'p' || e.key === 'P') k = 'p';
+        else if (e.key === 'r' || e.key === 'R') k = 'r';
+        else if (e.key === 'l' || e.key === 'L') k = 'l';
+      } else if (e.altKey && !c) {
+        if (e.key === 'ArrowLeft') k = 'back';
+        else if (e.key === 'ArrowRight') k = 'fwd';
+      }
+      if (!k) return;
+      // never steal a shortcut from a text field the user is typing in
+      // (Ctrl+R in a code editor textarea, Ctrl+P in a print dialog, …)
+      var t = e.target || {};
+      var tag = (t.tagName || '').toLowerCase();
+      if (k !== 'tab' && (tag === 'input' || tag === 'textarea' || t.isContentEditable)) return;
+      e.preventDefault();
+      send({ cmd: 'hotkey', k: k, dir: dir });
+    } catch (err) {}
+  }, true);
+
   window.JarBrowser = {
     send: send,
     bind: bind,
@@ -2206,6 +2589,55 @@ pub const USER_JS: &str = r##"
   };
 })();
 "##;
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    #[test]
+    fn split_page_extracts_css_body_and_scripts() {
+        let page = "<!DOCTYPE html><html><head><style>body{color:red}</style></head>\
+<body><div id=x>hi</div><script>var a=1;</script><p>after</p></body></html>";
+        let (css, body, scripts) = split_page(page);
+        assert_eq!(css, "body{color:red}");
+        assert!(body.contains("<div id=x>hi</div>"));
+        assert!(body.contains("<p>after</p>"));
+        assert!(!body.contains("<script"), "scripts must not stay in the markup");
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0], "var a=1;");
+    }
+
+    #[test]
+    fn scope_css_prefixes_rules_and_keeps_at_rules() {
+        let out = scope_css("body{margin:0}.card{padding:1px}h1,h2{color:#fff}@keyframes k{from{opacity:0}}", "#sec-vpn");
+        // html/body/:root collapse onto the scope itself
+        assert!(out.contains("#sec-vpn{margin:0}"), "{}", out);
+        assert!(out.contains("#sec-vpn .card{padding:1px}"), "{}", out);
+        assert!(out.contains("#sec-vpn h1,#sec-vpn h2{color:#fff}"), "{}", out);
+        // at-rules survive verbatim (and are NOT scoped)
+        assert!(out.contains("@keyframes k{from{opacity:0}}"), "{}", out);
+        // nothing may stay global
+        assert!(!out.contains("}body{"), "{}", out);
+    }
+
+    #[test]
+    fn scope_css_handles_pseudo_selectors() {
+        let out = scope_css(":focus-visible{outline:1px}::selection{background:#000}", "#sec-vpn");
+        assert!(out.contains("#sec-vpn:focus-visible"), "{}", out);
+        assert!(out.contains("#sec-vpn :focus-visible"), "{}", out);
+        assert!(out.contains("#sec-vpn::selection"), "{}", out);
+    }
+
+    #[test]
+    fn section_payload_is_valid_json_with_scoped_css() {
+        let page = shell_dark("t", "#FFB020", ".x{color:red}") + "<body><b>hi</b><script>var z=1;</script></body></html>";
+        let p = section_payload(&page, "#sec-vpn");
+        let v: serde_json::Value = serde_json::from_str(&p).expect("payload must be JSON");
+        assert!(v["css"].as_str().unwrap().contains("#sec-vpn .x{color:red}"));
+        assert!(v["body"].as_str().unwrap().contains("<b>hi</b>"));
+        assert_eq!(v["scripts"].as_array().unwrap().len(), 1);
+    }
+}
 
 #[cfg(test)]
 mod date_tests {
@@ -2366,6 +2798,26 @@ mod dump_tests {
                 ),
             ),
             ("history", super::history_page(&browser_app)),
+            // The launcher WITH its lazy sections injected through the exact
+            // code path main.rs uses (scoped CSS + re-created scripts). The
+            // standalone section dumps below cannot catch the class of bug
+            // where injection silently kills the section's own JS — which is
+            // precisely what shipped: "Connect & save", the subscription
+            // import, auto-connect and the live stats were all dead.
+            ("launcher_full", {
+                let vpn = std::sync::Arc::new(crate::vpn::VpnService::new());
+                vpn.use_data_dir(launcher_app.root.clone());
+                let vpn_html = crate::launcher_vpn::launcher_vpn_page(&launcher_app, &vpn);
+                let set_html = crate::launcher_settings::launcher_settings_page(&launcher_app);
+                let mut html = super::launcher_page(&launcher_app);
+                let inject = format!(
+                    "<script>{}</script><script>{}</script>",
+                    super::inject_section_js("vpn", &super::section_payload(&vpn_html, "#sec-vpn")),
+                    super::inject_section_js("settings", &super::section_payload(&set_html, "#sec-settings")),
+                );
+                html = html.replacen("</body>", &format!("{}</body>", inject), 1);
+                html
+            }),
             // dark-theme variants (the theme toggle's target state)
             ("newtab_dark", {
                 let a = browser_app.clone();

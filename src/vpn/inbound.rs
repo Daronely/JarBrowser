@@ -20,8 +20,14 @@ pub struct Inbound {
 
 impl Inbound {
     /// Bind and start accepting; spawns the accept loop on the given runtime.
-    pub async fn start(cfg: crate::vpn::Config, rt: &tokio::runtime::Handle) -> Result<Self, InboundError> {
-        let stats = Arc::new(crate::vpn::Stats::default());
+    /// `stats` is the handle's shared counter block — the tunnel handle and
+    /// the inbound MUST share it (a second, private `Stats` here used to make
+    /// every number the UI showed stay at zero).
+    pub async fn start(
+        cfg: crate::vpn::Config,
+        rt: &tokio::runtime::Handle,
+        stats: Arc<crate::vpn::Stats>,
+    ) -> Result<Self, InboundError> {
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -62,8 +68,12 @@ impl Inbound {
     }
 
     /// Bind on a fixed port (0 = ephemeral; tests).
-    pub async fn start_on(rt: &tokio::runtime::Handle, port: u16, cfg: crate::vpn::Config) -> Result<Self, InboundError> {
-        let stats = Arc::new(crate::vpn::Stats::default());
+    pub async fn start_on(
+        rt: &tokio::runtime::Handle,
+        port: u16,
+        cfg: crate::vpn::Config,
+        stats: Arc<crate::vpn::Stats>,
+    ) -> Result<Self, InboundError> {
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let listener = TcpListener::bind(("127.0.0.1", port))
             .await
@@ -106,10 +116,17 @@ impl Inbound {
 }
 
 /// One client connection: negotiate SOCKS5, then splice client <-> outbound.
+/// A client that opens the SOCKS5 connection and then says nothing must not
+/// park a task + socket forever.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn serve(mut client: TcpStream, cfg: crate::vpn::Config, stats: Arc<crate::vpn::Stats>) -> io::Result<()> {
+    let _ = client.set_nodelay(true);
     // ---- greeting ----
     let mut b1 = [0u8; 2];
-    client.read_exact(&mut b1).await?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, client.read_exact(&mut b1))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 greeting timeout"))??;
     if b1[0] != 5 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not socks5"));
     }
@@ -125,7 +142,9 @@ async fn serve(mut client: TcpStream, cfg: crate::vpn::Config, stats: Arc<crate:
 
     // ---- request ----
     let mut h = [0u8; 4];
-    client.read_exact(&mut h).await?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, client.read_exact(&mut h))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 request timeout"))??;
     if h[0] != 5 || h[1] != 1 {
         // only CONNECT (1) is supported; BIND/UDP_ASSOCIATE rejected
         client.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
@@ -164,7 +183,10 @@ async fn serve(mut client: TcpStream, cfg: crate::vpn::Config, stats: Arc<crate:
                 port: u16::from_be_bytes(p),
             }
         }
-        _ => return Ok(()),
+        _ => {
+            let _ = client.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await; // ATYP not supported
+            return Ok(());
+        }
     };
 
     // ---- dial through the tunnel ----
@@ -298,7 +320,9 @@ mod tests {
         // shutdown and drop the listener so the port can be bound again.
         let cfg = crate::vpn::config::parse_config("socks5://127.0.0.1:1#up").unwrap();
         let rt = tokio::runtime::Handle::current();
-        let inbound = Inbound::start_on(&rt, 0, cfg).await.unwrap();
+        let inbound = Inbound::start_on(&rt, 0, cfg, Arc::new(crate::vpn::Stats::default()))
+            .await
+            .unwrap();
         let port = inbound.port;
         inbound.stop();
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
