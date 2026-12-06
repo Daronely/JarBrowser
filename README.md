@@ -1,7 +1,6 @@
 <div align="center">
 
 <a id="english"></a>
-<img src="docs/brands/launcher-logo.png" alt="JarBrowser" width="132"/>
 
 # 🫙 JarBrowser
 
