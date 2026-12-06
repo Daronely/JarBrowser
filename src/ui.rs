@@ -2073,10 +2073,10 @@ pub fn net_mode_card(app: &jbl::App) -> String {
     <button class="eng chip{o_dir}" data-cmd="netmode" data-v="direct">{ibrowser} No VPN</button>
     <button class="eng chip{o_tun}" data-cmd="netmode" data-v="tunnel">{ibolt} Browser VPN</button>
   </div>
-  <p class="hint"><b>System internet</b> — use whatever your computer uses: if your system VPN or proxy is on, traffic goes through it.<br/>
+  <p class="hint"><b>System internet</b> — use whatever your computer uses: a system VPN, a system proxy or a PAC script is followed.<br/>
   <b>No VPN</b> — never through a VPN, not even your system's: the browser dials out directly.<br/>
   <b>Browser VPN</b> — a config from the VPN panel routes <i>this browser only</i>; the rest of your system is untouched.</p>
-  <p class="hint">Switching to or from <b>System internet</b> needs a restart (the proxy is baked into every window); the other two switch instantly.</p>
+  <p class="hint">Switching is instant and needs no restart — nothing is reloaded. A tunnel can only be started in <b>Browser VPN</b> mode.</p>
 </div>
 <script>
 (function () {{

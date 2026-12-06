@@ -73,6 +73,12 @@ pub struct VpnService {
     /// the whole process: the route (direct / tunnel) is switched inside it,
     /// so connecting or disconnecting never has to touch a webview.
     local: Mutex<Option<Arc<Inbound>>>,
+    /// The installation's network mode. The route the inbound serves is
+    /// ALWAYS derived from it (plus the tunnel, when one is up) — that is what
+    /// makes switching modes instant: no webview is ever rebuilt.
+    mode: Mutex<crate::NetMode>,
+    /// The tunnel route while a tunnel is up (None otherwise).
+    tunnel: Mutex<Option<Route>>,
 }
 
 impl VpnService {
@@ -82,6 +88,8 @@ impl VpnService {
             saved: Mutex::new(Vec::new()),
             store: Mutex::new(None),
             local: Mutex::new(None),
+            mode: Mutex::new(crate::NetMode::Direct),
+            tunnel: Mutex::new(None),
         }
     }
 
@@ -104,51 +112,69 @@ impl VpnService {
     /// A handful of fixed ports are tried so a stale process cannot make the
     /// whole browser unusable; if none binds, the app runs without a proxy
     /// (direct) and the VPN stays unavailable — reported in the UI.
-    pub fn start_local_proxy(&self, rt: &tokio::runtime::Handle) -> Result<(u16, u16), String> {
-        // The binds MUST happen on `rt` itself. A listener registers with the
-        // IO driver of the runtime it was created in: binding on a throwaway
-        // runtime and then spawning the accept loops on `rt` left the
-        // listeners registered with a driver that was already dropped, so
-        // `accept()` never became ready — connections piled up in the kernel
-        // backlog and EVERY page hung ("not responding", no internet) while
-        // the sibling tasks on `rt` kept ticking. That shipped in v4.9.119.
-        //
-        // So: do the whole start on `rt`, hand the result back over a
-        // channel, and let this thread wait for it.
-        let (tx, rx) = std::sync::mpsc::channel::<Result<Inbound, String>>();
-        let rt2 = rt.clone();
-        rt.spawn(async move {
-            let mut last = String::new();
-            // a few fixed ports so a stale process cannot make the browser
-            // unusable; 0 (ephemeral) is the last resort
-            let socks = [43137u16, 43138, 43139, 43140, 43141, 0];
-            let http = [43147u16, 43148, 43149, 43150, 43151, 0];
-            for (sp, hp) in socks.into_iter().zip(http) {
-                match Inbound::start(&rt2, sp, hp).await {
-                    Ok(inbound) => {
-                        // A bound listener proves nothing: if the accept loops
-                        // are not actually being polled, every page hangs. So
-                        // prove the front-ends serve before anything is
-                        // pointed at them (see Inbound::self_test).
-                        let (p, hp2) = (inbound.port, inbound.http_port);
-                        if let Err(e) = Inbound::self_test(p, hp2).await {
-                            last = format!("self-test failed: {}", e);
-                            continue;
-                        }
-                        let _ = tx.send(Ok(inbound));
-                        return;
+    /// Bind the local proxy and prove it serves.
+    ///
+    /// MUST be awaited on the runtime that will drive the accept loops: a
+    /// `TcpListener` registers with the IO driver of the runtime it was
+    /// created in, so binding elsewhere leaves `accept()` permanently
+    /// un-ready (that shipped in v4.9.119 and made every page hang).
+    /// `main` calls this through `vpn_rt.block_on(..)`.
+    pub async fn start_local_proxy(&self, rt: &tokio::runtime::Handle) -> Result<(u16, u16), String> {
+        let mut last = String::new();
+        // a few fixed ports so a stale process cannot make the browser
+        // unusable; 0 (ephemeral) is the last resort
+        let socks = [43137u16, 43138, 43139, 43140, 43141, 0];
+        let http = [43147u16, 43148, 43149, 43150, 43151, 0];
+        for (sp, hp) in socks.into_iter().zip(http) {
+            match Inbound::start(rt, sp, hp).await {
+                Ok(inbound) => {
+                    // A bound listener proves nothing: if the accept loops are
+                    // not actually being polled, every page hangs. So prove
+                    // the front-ends serve before anything is pointed at them
+                    // (see Inbound::self_test).
+                    let (p, hp2) = (inbound.port, inbound.http_port);
+                    if let Err(e) = Inbound::self_test(p, hp2).await {
+                        last = format!("self-test failed: {}", e);
+                        continue;
                     }
-                    Err(e) => last = e,
+                    *self.local.lock().unwrap() = Some(Arc::new(inbound));
+                    // the listener starts on Route::Direct; the network mode
+                    // may already be set, so apply it now that it exists
+                    self.apply_route();
+                    return Ok((p, hp2));
                 }
+                Err(e) => last = e,
             }
-            let _ = tx.send(Err(format!("local proxy: {}", last)));
-        });
-        let inbound = rx
-            .recv()
-            .map_err(|_| "local proxy: the runtime never answered".to_string())??;
-        let ports = (inbound.port, inbound.http_port);
-        *self.local.lock().unwrap() = Some(Arc::new(inbound));
-        Ok(ports)
+        }
+        Err(format!("local proxy: {}", last))
+    }
+
+    /// Which network mode this process serves.
+    pub fn mode(&self) -> crate::NetMode {
+        *self.mode.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Switch the network mode. Takes effect on the next connection — no
+    /// window is rebuilt, no page reloads.
+    pub fn set_mode(&self, m: crate::NetMode) {
+        *self.mode.lock().unwrap_or_else(|e| e.into_inner()) = m;
+        self.apply_route();
+    }
+
+    /// The single source of truth for what the inbound serves.
+    fn apply_route(&self) {
+        let Some(inbound) = self.local() else { return };
+        let route = match self.mode() {
+            crate::NetMode::Tunnel => self
+                .tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or(Route::Direct),
+            crate::NetMode::System => Route::System,
+            crate::NetMode::Direct => Route::Direct,
+        };
+        inbound.set_route(route);
     }
 
     /// The local SOCKS5 port (Windows / Chromium).
@@ -296,7 +322,9 @@ impl VpnService {
         // from this instant every NEW browser connection goes through the
         // tunnel; connections already open keep their own route
         let cfg = Arc::new(cfg);
-        inbound.set_route(Route::Tunnel { cfg: cfg.clone(), stats: handle.stats.clone() });
+        *self.tunnel.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Route::Tunnel { cfg: cfg.clone(), stats: handle.stats.clone() });
+        self.apply_route();
 
         // background: probe + keep the stats fresh. Runs on the VPN runtime
         // (no extra thread, no second runtime — the old code spawned a thread
@@ -355,11 +383,10 @@ impl VpnService {
             h.stop();
         }
         *self.handle.lock().unwrap() = None;
-        // new connections go straight out again; the listener stays bound so
-        // no webview ever has to be rebuilt
-        if let Some(i) = self.local() {
-            i.set_direct();
-        }
+        *self.tunnel.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // new connections follow the network mode again; the listener stays
+        // bound so no webview ever has to be rebuilt
+        self.apply_route();
     }
 }
 
@@ -436,6 +463,25 @@ async fn probe(inbound_port: u16, cfg: &Config) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bug the owner hit: switching the Network mode did not take effect
+    /// until a restart. The route is derived from the mode on every change
+    /// now, so it applies to the very next connection.
+    #[tokio::test]
+    async fn set_mode_switches_the_served_route_immediately() {
+        let svc = VpnService::new();
+        let rt = tokio::runtime::Handle::current();
+        svc.start_local_proxy(&rt).await.expect("local proxy");
+        let inbound = svc.local().expect("inbound");
+
+        assert_eq!(inbound.route_name(), "direct", "default");
+        svc.set_mode(crate::NetMode::System);
+        assert_eq!(inbound.route_name(), "system", "system mode applies at once");
+        svc.set_mode(crate::NetMode::Tunnel);
+        assert_eq!(inbound.route_name(), "direct", "tunnel mode, no tunnel up");
+        svc.set_mode(crate::NetMode::Direct);
+        assert_eq!(inbound.route_name(), "direct");
+    }
 
     #[test]
     fn service_starts_empty() {

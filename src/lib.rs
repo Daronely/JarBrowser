@@ -1284,6 +1284,93 @@ pub fn reseal_instance(app: &App, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Held for the lifetime of the process; removing it on drop lets the next
+/// launch start normally. (A crash leaves it behind — `acquire_instance_lock`
+/// treats a lock whose PID is gone as stale and takes it over.)
+pub struct InstanceLock {
+    path: PathBuf,
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// One window per profile: the launcher may run once, and so may each jar.
+///
+/// Two processes sharing one profile is not a supported state — WebView2
+/// refuses a second environment for the same user-data folder with different
+/// browser arguments, so the second copy used to fail with a baffling error
+/// (or a window that could not open a tab). This turns that into one clear
+/// sentence. The lock is per profile, so the launcher and every jar can run
+/// side by side.
+pub fn acquire_instance_lock(app: &App) -> Result<InstanceLock, String> {
+    let path = app.profile.join("instance.lock");
+    for _ in 0..2 {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                use std::io::Write as _;
+                let _ = writeln!(f, "{}", std::process::id());
+                return Ok(InstanceLock { path });
+            }
+            Err(_) => {
+                // it exists: only a LIVE owner blocks us
+                let owner = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok());
+                match owner {
+                    Some(pid) if pid != std::process::id() && process_alive(pid) => {
+                        return Err(if app.is_launcher {
+                            "The launcher is already open.\n\nJarBrowser is running \u{2014} bring it to the front, or look for it in the system tray.".to_string()
+                        } else {
+                            format!(
+                                "The jar \u{201c}{}\u{201d} is already open.\n\nJarBrowser opens one window per jar \u{2014} open another jar from the launcher, or create a new one.",
+                                app.name
+                            )
+                        });
+                    }
+                    _ => {
+                        // stale (crashed process, or our own leftover): take it
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+    Err("could not take the single-instance lock".into())
+}
+
+/// Is `pid` a live process?
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(h) => {
+                    let mut code = 0u32;
+                    let alive = GetExitCodeProcess(h, &mut code).is_ok() && code == 259; // STILL_ACTIVE
+                    let _ = CloseHandle(h);
+                    alive
+                }
+                // ERROR_INVALID_PARAMETER (87) means "no such process": the
+                // lock is stale and must NOT block startup forever. Anything
+                // else (typically access denied) means a process with that id
+                // really is running.
+                Err(e) => e.code().0 != -2147024809i32, // HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(&format!("/proc/{}", pid)).exists()
+    }
+}
+
 pub fn marker_present(path: &Path) -> bool {
     use std::io::Read;
     use std::io::Seek;

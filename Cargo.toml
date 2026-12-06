@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "4.10.127"
+version = "4.11.132"
 edition = "2021"
 # `is_multiple_of` on integers (1.87) is used in main.rs / vpn/config.rs
 rust-version = "1.87"
@@ -37,8 +37,13 @@ tao = "0.38.0"
 aes-gcm = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+# system tray (close -> tray): Windows-only so the Linux build keeps its
+# single gtk version
+tray-icon = "0.28.0"
 windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
+    # OpenProcess/GetExitCodeProcess: is the PID in an instance lock still alive?
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
     # ShellExecuteW (open folder). This used to compile only because wry/tao
     # happen to enable the feature on the same windows crate version — one

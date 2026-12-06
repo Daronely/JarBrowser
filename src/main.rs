@@ -488,8 +488,16 @@ fn app_identity(app: &jbl::App) -> String {
     .to_string()
 }
 
-#[derive(Debug)]
+#[cfg(windows)]
+mod tray;
+
 enum UserEvent {
+    /// tray icon: bring the launcher back (Windows)
+    #[cfg(windows)]
+    TrayShow,
+    /// tray menu: really quit (Windows)
+    #[cfg(windows)]
+    TrayQuit,
     ChromeMsg(WindowId, String),
     TabMsg(u64, String),
     /// VPN dock webview IPC (payload routed like chrome commands); the
@@ -544,6 +552,12 @@ thread_local! {
     static PROXY: std::cell::RefCell<Option<EventLoopProxy<UserEvent>>> =
         const { std::cell::RefCell::new(None) };
 }
+
+/// Set once the tray icon exists: closing the launcher then hides it.
+static TRAY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by the tray's Quit item (and by `JARB_NO_TRAY` semantics): the next
+/// close is a real close.
+static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn current_proxy() -> EventLoopProxy<UserEvent> {
     PROXY.with(|p| p.borrow().clone().unwrap())
@@ -687,6 +701,15 @@ fn main() {
 
     let app = jbl::App::init(std::env::current_exe().unwrap_or_else(|_| "JarBrowser.exe".into()));
 
+    // One window per profile. Without this, a second copy shared the profile's
+    // WebView2 user-data folder and failed with a baffling error (or opened a
+    // window that could not build a tab); now it says so in one sentence.
+    // Held for the whole process — dropping it would release the lock.
+    let _instance_lock = match jbl::acquire_instance_lock(&app) {
+        Ok(l) => l,
+        Err(msg) => fatal(&msg),
+    };
+
     // ---- VPN: one service per process, shared by all windows ----
     let vpn = Arc::new(jbl::vpn::VpnService::new());
     // VPN configs are shared installation-wide (root/vpn.json): the launcher
@@ -711,6 +734,21 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     init_proxy(&proxy);
+
+    // System tray: closing the LAUNCHER hides it instead of quitting (the
+    // icon brings it back; the menu quits for real). `JARB_NO_TRAY=1` opts
+    // out and keeps "close = quit".
+    #[cfg(windows)]
+    if app.is_launcher && std::env::var_os("JARB_NO_TRAY").is_none() {
+        let rgba = ui::icon_rgba(0);
+        let size = (rgba.len() / 4).isqrt() as u32;
+        if tray::install(proxy.clone(), rgba, size) {
+            TRAY_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+            app.log("tray icon installed (close hides the launcher)");
+        } else {
+            app.log("tray icon unavailable — closing the launcher quits");
+        }
+    }
 
     // poll thread: push VpnTick every second while a tunnel exists, and
     // fire VpnChanged when the PROXY availability flips (connected <-> not),
@@ -793,15 +831,16 @@ fn main() {
     // JARB_NO_PROXY=1 forces the "system" behaviour for one run.
     let net_mode = app.settings().net_mode();
     let env_off = std::env::var_os("JARB_NO_PROXY").is_some();
-    let want_proxy = net_mode.uses_local_proxy() && !env_off;
+    // Every mode now runs the same local proxy and differs only in the route
+    // inside it, so switching modes is instant (no window is ever rebuilt).
+    // `JARB_NO_PROXY=1` still opts out of the hop entirely.
+    let want_proxy = !env_off;
+    vpn.set_mode(net_mode);
     match if !want_proxy {
-        Err(if env_off {
-            "JARB_NO_PROXY is set".to_string()
-        } else {
-            "network mode: system internet — no local proxy".to_string()
-        })
+        Err("JARB_NO_PROXY is set — the webviews use the OS network stack".to_string())
     } else {
-        vpn.start_local_proxy(vpn_rt.handle())
+        // the binds MUST happen on the runtime that drives the accept loops
+        vpn_rt.block_on(vpn.start_local_proxy(vpn_rt.handle()))
     } {
         Ok((socks_port, http_port)) => {
             // Windows/Chromium gets the SOCKS5 front-end (hostnames are
@@ -914,6 +953,21 @@ fn main() {
         }
 
         match event {
+            #[cfg(windows)]
+            Event::UserEvent(UserEvent::TrayShow) => {
+                for w in wins.values() {
+                    if w.is_launcher {
+                        w.window.set_visible(true);
+                        w.window.set_focus();
+                    }
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent(UserEvent::TrayQuit) => {
+                // a real quit: from here on, closing is closing
+                QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::process::exit(103);
+            }
             Event::UserEvent(UserEvent::ChromeMsg(wid, payload)) => {
                 if let Some(w) = wins.get_mut(&wid) {
                     chrome_msg(&app, &proxy, &vpn, &vpn_rt, w, wid, &payload);
@@ -1253,12 +1307,18 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::WinClose(window_id)) => {
+                if hide_launcher_to_tray(&wins, window_id) {
+                    return; // the launcher lives on in the tray
+                }
                 wins.remove(&window_id);
                 if wins.is_empty() {
                     std::process::exit(103);
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => {
+                if hide_launcher_to_tray(&wins, window_id) {
+                    return; // the launcher lives on in the tray
+                }
                 wins.remove(&window_id);
                 if wins.is_empty() {
                     // FULL exit: the user closed every window. WebView2 spawns
@@ -1586,22 +1646,23 @@ fn chrome_msg(
             }
             app.set_net_mode(mode);
             app.log(&format!("network mode {} -> {}", prev.as_str(), mode.as_str()));
-            if prev.uses_local_proxy() != mode.uses_local_proxy() {
-                // the proxy endpoint is baked into every webview, so this is
-                // the one switch that cannot be applied to the running process
-                toast(
-                    &w.chrome,
-                    "Saved. Restart JarBrowser to apply \u{2014} the proxy is baked into every window.",
-                    true,
-                );
-            } else if mode == jbl::NetMode::Direct {
+            // every mode runs the same proxy and differs only in the route, so
+            // this applies to the NEXT connection — instantly, no rebuild
+            vpn.set_mode(mode);
+            if mode == jbl::NetMode::Direct {
                 // "No VPN" means no VPN: drop a tunnel that is still up
                 vpn.disconnect();
                 let _ = proxy.send_event(UserEvent::VpnChanged);
-                toast(&w.chrome, "Network: no VPN \u{2014} tunnel disconnected", true);
-            } else {
-                toast(&w.chrome, "Network: browser VPN", true);
             }
+            toast(
+                &w.chrome,
+                match mode {
+                    jbl::NetMode::System => "Network: system internet \u{2014} following your computer's VPN/proxy",
+                    jbl::NetMode::Direct => "Network: no VPN \u{2014} direct connection",
+                    jbl::NetMode::Tunnel => "Network: browser VPN",
+                },
+                true,
+            );
         }
         "setengine" => {
             let engine = str_of("engine");
@@ -2426,6 +2487,23 @@ fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut
     eval(&w.chrome, &ui::inject_section_js("vpn", &ui::section_payload(&html, "#sec-vpn")));
 }
 
+/// Closing the launcher while the tray is alive hides it instead of quitting.
+/// Returns true when it did (the caller must then NOT remove the window).
+fn hide_launcher_to_tray(wins: &HashMap<WindowId, Win>, wid: WindowId) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !TRAY_ACTIVE.load(SeqCst) || QUIT_REQUESTED.load(SeqCst) {
+        return false;
+    }
+    let Some(w) = wins.get(&wid) else {
+        return false;
+    };
+    if !w.is_launcher {
+        return false; // jars close normally — that is how you close a browser
+    }
+    w.window.set_visible(false);
+    true
+}
+
 fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
     // only the launcher window ever reloads its own page
     if !w.is_launcher {
@@ -2908,6 +2986,14 @@ fn fatal(msg: &str) -> ! {
 #[cfg(not(windows))]
 fn fatal(msg: &str) -> ! {
     eprintln!("JarBrowser: {}", msg);
+    // a .desktop launcher gives the user no terminal to read: try to say it
+    // on the desktop too (best effort, both tools are optional)
+    let _ = std::process::Command::new("zenity")
+        .args(["--error", "--title", "JarBrowser", "--text", msg])
+        .status();
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "JarBrowser", "JarBrowser", msg])
+        .status();
     std::process::exit(1);
 }
 

@@ -40,6 +40,10 @@ pub type InboundError = String;
 pub enum Route {
     /// no tunnel: connect straight to the target
     Direct,
+    /// follow the operating system: chain through the OS proxy when it has
+    /// one, otherwise dial (which follows the system routing table, so a
+    /// TUN-based system VPN is used)
+    System,
     /// through the VPN engine; `stats` is the live tunnel's counter block
     Tunnel {
         cfg: Arc<crate::vpn::Config>,
@@ -269,7 +273,16 @@ async fn self_test_inner(port: u16, http_port: u16) -> Result<(), String> {
     pub fn stats(&self) -> Option<Arc<crate::vpn::Stats>> {
         match &*self.route.lock().unwrap() {
             Route::Tunnel { stats, .. } => Some(stats.clone()),
-            Route::Direct => None,
+            Route::Direct | Route::System => None,
+        }
+    }
+
+    /// Which route the next connection will be served with (for logs/tests).
+    pub fn route_name(&self) -> &'static str {
+        match &*self.route.lock().unwrap_or_else(|e| e.into_inner()) {
+            Route::Direct => "direct",
+            Route::System => "system",
+            Route::Tunnel { .. } => "tunnel",
         }
     }
 
@@ -291,6 +304,324 @@ fn debug_proxy() -> bool {
     std::env::var_os("JARB_DEBUG_PROXY").is_some()
 }
 
+/// One upstream proxy the OS wants us to use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpstreamProxy {
+    pub kind: UpstreamKind,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpstreamKind {
+    /// `CONNECT host:port` then splice (works for https and plain http).
+    Http,
+    /// a SOCKS5 CONNECT (hostnames are resolved by the upstream).
+    Socks5,
+}
+
+/// What the operating system asks applications to use. Cached and refreshed
+/// on a timer — reading the registry / env on every connection would be
+/// wasteful, and proxies rarely change mid-session.
+#[derive(Clone, Debug, Default)]
+pub struct SystemProxy {
+    /// the catch-all entry (no `scheme=` prefix), if any
+    pub default: Option<UpstreamProxy>,
+    pub http: Option<UpstreamProxy>,
+    pub https: Option<UpstreamProxy>,
+    pub socks: Option<UpstreamProxy>,
+    /// hosts that must NOT go through the proxy (exact, `*.suffix`, `<local>`)
+    pub bypass: Vec<String>,
+}
+
+impl SystemProxy {
+    /// Which upstream (if any) applies to `host:port`.
+    pub fn pick(&self, host: &str, port: u16) -> Option<&UpstreamProxy> {
+        if self.bypasses(host) {
+            return None;
+        }
+        let by_scheme = if port == 443 { self.https.as_ref() } else { self.http.as_ref() };
+        by_scheme.or(self.socks.as_ref()).or(self.default.as_ref())
+    }
+
+    pub fn bypasses(&self, host: &str) -> bool {
+        let h = host.trim_end_matches('.').to_ascii_lowercase();
+        if h == "localhost" || h == "127.0.0.1" || h == "::1" || h.starts_with("127.") {
+            return true;
+        }
+        for b in &self.bypass {
+            let b = b.trim().to_ascii_lowercase();
+            if b.is_empty() {
+                continue;
+            }
+            if b == "<local>" {
+                if !h.contains('.') {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(suffix) = b.strip_prefix('*') {
+                if h.ends_with(suffix.trim_start_matches('.')) {
+                    return true;
+                }
+                continue;
+            }
+            if h == b || h.ends_with(&format!(".{}", b)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Parse a Windows-style proxy string: `host:port`, or per-scheme entries
+/// like `http=1.2.3.4:8080;https=1.2.3.4:8443;socks=127.0.0.1:1080`.
+pub fn parse_proxy_list(list: &str, out: &mut SystemProxy) {
+    for part in list.split([';', ',']) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (scheme, addr) = match part.split_once('=') {
+            Some((s, a)) => (s.trim().to_ascii_lowercase(), a.trim()),
+            None => (String::new(), part),
+        };
+        let Some(up) = parse_proxy_addr(&scheme, addr) else {
+            continue;
+        };
+        match scheme.as_str() {
+            "http" => out.http = Some(up),
+            "https" => out.https = Some(up),
+            "socks" | "socks5" => out.socks = Some(up),
+            _ => out.default = Some(up),
+        }
+    }
+}
+
+fn parse_proxy_addr(scheme: &str, addr: &str) -> Option<UpstreamProxy> {
+    // strip a scheme prefix if the OS wrote one (`http://1.2.3.4:8080`)
+    let (scheme, addr) = match addr.split_once("://") {
+        Some((s, rest)) => (s.to_ascii_lowercase(), rest),
+        None => (scheme.to_string(), addr),
+    };
+    let addr = addr.trim_end_matches('/');
+    let (host, port) = match addr.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse::<u16>().ok()?)
+        }
+        _ => (addr.to_string(), if scheme == "https" { 443 } else { 8080 }),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let kind = if scheme.contains("socks") { UpstreamKind::Socks5 } else { UpstreamKind::Http };
+    Some(UpstreamProxy { kind, host, port })
+}
+
+fn parse_bypass(list: &str, out: &mut SystemProxy) {
+    for part in list.split([';', ',']) {
+        let p = part.trim();
+        if !p.is_empty() {
+            out.bypass.push(p.to_string());
+        }
+    }
+}
+
+/// Read the OS proxy configuration (Windows: the per-user Internet Settings
+/// key; elsewhere: the `*_proxy` environment variables). A PAC script is NOT
+/// evaluated — see the module docs; `JARB_NO_PROXY=1` is the escape hatch for
+/// that case (it leaves the webviews on the OS stack entirely).
+pub fn read_system_proxy() -> SystemProxy {
+    let mut out = SystemProxy::default();
+
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+            REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+        };
+        let sub: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut key = HKEY::default();
+        let opened = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut key).is_ok()
+        };
+        if opened {
+            let mut enabled = 0u32;
+            let mut cb = std::mem::size_of::<u32>() as u32;
+            let mut ty = REG_VALUE_TYPE(0);
+            let name_enable: Vec<u16> = "ProxyEnable".encode_utf16().chain(std::iter::once(0)).collect();
+            let ok = unsafe {
+                RegGetValueW(
+                    key,
+                    PCWSTR(std::ptr::null()),
+                    PCWSTR(name_enable.as_ptr()),
+                    RRF_RT_REG_DWORD,
+                    Some(&mut ty),
+                    Some(&mut enabled as *mut u32 as *mut std::ffi::c_void),
+                    Some(&mut cb),
+                )
+                .is_ok()
+            };
+            let read_str = |name: &str| -> Option<String> {
+                let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                let mut buf = vec![0u16; 512];
+                let mut cb = (buf.len() * 2) as u32;
+                let mut ty = REG_VALUE_TYPE(0);
+                let r = unsafe {
+                    RegGetValueW(
+                        key,
+                        PCWSTR(std::ptr::null()),
+                        PCWSTR(wide.as_ptr()),
+                        RRF_RT_REG_SZ,
+                        Some(&mut ty),
+                        Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+                        Some(&mut cb),
+                    )
+                };
+                if r.is_err() || cb == 0 {
+                    return None;
+                }
+                let len = (cb as usize / 2).saturating_sub(1).min(buf.len());
+                Some(String::from_utf16_lossy(&buf[..len]))
+            };
+            // ProxyEnable = 0 means "no static proxy" (a PAC script may still be
+            // configured — we cannot evaluate PAC)
+            if ok && enabled != 0 {
+                if let Some(v) = read_str("ProxyServer") {
+                    parse_proxy_list(&v, &mut out);
+                }
+                if let Some(v) = read_str("ProxyBypass") {
+                    parse_bypass(&v, &mut out);
+                }
+            }
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        if let Some(v) = env("all_proxy").or_else(|| env("ALL_PROXY")) {
+            parse_proxy_list(&v, &mut out);
+        }
+        if let Some(v) = env("http_proxy").or_else(|| env("HTTP_PROXY")) {
+            parse_proxy_list(&format!("http={}", v), &mut out);
+        }
+        if let Some(v) = env("https_proxy").or_else(|| env("HTTPS_PROXY")) {
+            parse_proxy_list(&format!("https={}", v), &mut out);
+        }
+        if let Some(v) = env("no_proxy").or_else(|| env("NO_PROXY")) {
+            parse_bypass(&v, &mut out);
+        }
+    }
+
+    out
+}
+
+/// The cached OS proxy, refreshed at most every 30 s.
+pub fn system_proxy() -> SystemProxy {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(SystemProxy, Instant)>> = Mutex::new(None);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, at)) = g.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return p.clone();
+        }
+    }
+    let fresh = read_system_proxy();
+    *g = Some((fresh.clone(), Instant::now()));
+    fresh
+}
+
+/// Dial `target` through an upstream OS proxy.
+async fn chain_through(up: &UpstreamProxy, target: &Target) -> Result<VpnStream, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = resolve(&up.host, up.port).await?;
+    let mut s = tokio::time::timeout(DIRECT_CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| "upstream proxy connect timed out".to_string())?
+        .map_err(|e| format!("upstream proxy connect: {}", e))?;
+    let _ = s.set_nodelay(true);
+
+    match up.kind {
+        UpstreamKind::Http => {
+            let req = format!(
+                "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\nProxy-Connection: keep-alive\r\n\r\n",
+                target.host, target.port, target.host, target.port
+            );
+            s.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
+            let mut head = Vec::with_capacity(256);
+            let mut b = [0u8; 1];
+            loop {
+                let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read(&mut b))
+                    .await
+                    .map_err(|_| "upstream proxy head timeout".to_string())?
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Err("upstream proxy closed before replying".into());
+                }
+                head.push(b[0]);
+                if head.ends_with(b"\r\n\r\n") || head.len() > 8192 {
+                    break;
+                }
+            }
+            let txt = String::from_utf8_lossy(&head);
+            let first = txt.lines().next().unwrap_or("");
+            if !first.starts_with("HTTP/1.1 200") && !first.starts_with("HTTP/1.0 200") {
+                return Err(format!("upstream proxy refused: {}", first.trim()));
+            }
+        }
+        UpstreamKind::Socks5 => {
+            s.write_all(&[5, 1, 0]).await.map_err(|e| e.to_string())?;
+            let mut r = [0u8; 2];
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut r))
+                .await
+                .map_err(|_| "upstream socks5 greeting timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            if r != [5, 0] {
+                return Err(format!("upstream socks5 greeting {:02x?}", r));
+            }
+            // always send the hostname: the upstream resolves it, like we do
+            let hb = target.host.as_bytes();
+            if hb.len() > 255 {
+                return Err("target host too long for socks5".into());
+            }
+            let mut req = vec![5u8, 1, 0, 3, hb.len() as u8];
+            req.extend_from_slice(hb);
+            req.extend_from_slice(&target.port.to_be_bytes());
+            s.write_all(&req).await.map_err(|e| e.to_string())?;
+            let mut rep = [0u8; 4];
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read_exact(&mut rep))
+                .await
+                .map_err(|_| "upstream socks5 reply timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            if rep[1] != 0 {
+                return Err(format!("upstream socks5 CONNECT failed ({})", rep[1]));
+            }
+            let skip = match rep[3] {
+                1 => 4 + 2,
+                4 => 16 + 2,
+                3 => {
+                    let mut l = [0u8; 1];
+                    s.read_exact(&mut l).await.map_err(|e| e.to_string())?;
+                    l[0] as usize + 2
+                }
+                _ => return Err("upstream socks5 bad address type".into()),
+            };
+            let mut sink = vec![0u8; skip];
+            s.read_exact(&mut sink).await.map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Box::new(s))
+}
+
 /// Dial `target` through the current route.
 async fn dial_route(route: &Route, target: &Target) -> Result<VpnStream, String> {
     if debug_proxy() {
@@ -300,6 +631,7 @@ async fn dial_route(route: &Route, target: &Target) -> Result<VpnStream, String>
             target.port,
             match route {
                 Route::Direct => "direct",
+                Route::System => "system",
                 Route::Tunnel { .. } => "tunnel",
             }
         );
@@ -314,6 +646,25 @@ async fn dial_route(route: &Route, target: &Target) -> Result<VpnStream, String>
             let _ = s.set_nodelay(true);
             Ok(Box::new(s))
         }
+        Route::System => {
+            // "System internet": follow the OS. A static system proxy is
+            // chained; with no proxy configured (or a PAC script we cannot
+            // evaluate) we simply dial, which still follows the system routing
+            // table — so a TUN-based system VPN is used.
+            let sys = system_proxy();
+            match sys.pick(&target.host, target.port) {
+                Some(up) => chain_through(up, target).await,
+                None => {
+                    let addr = resolve(&target.host, target.port).await?;
+                    let s = tokio::time::timeout(DIRECT_CONNECT_TIMEOUT, TcpStream::connect(addr))
+                        .await
+                        .map_err(|_| "connect timed out".to_string())?
+                        .map_err(|e| format!("connect: {}", e))?;
+                    let _ = s.set_nodelay(true);
+                    Ok(Box::new(s))
+                }
+            }
+        }
         Route::Tunnel { cfg, .. } => dial(cfg, target).await,
     }
 }
@@ -322,7 +673,7 @@ async fn dial_route(route: &Route, target: &Target) -> Result<VpnStream, String>
 /// route is a tunnel.
 async fn splice(client: TcpStream, outbound: VpnStream, route: &Route) -> io::Result<()> {
     match route {
-        Route::Direct => {
+        Route::Direct | Route::System => {
             let mut outbound = outbound;
             let mut client = client;
             let _ = tokio::io::copy_bidirectional(&mut client, &mut outbound).await?;
@@ -659,6 +1010,83 @@ impl tokio::io::AsyncWrite for CountingOutbound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OS proxy string parser + bypass rules (Windows' `ProxyServer` /
+    /// `ProxyBypass` and the `*_proxy` env vars on Linux).
+    #[test]
+    fn system_proxy_parsing_and_bypass() {
+        let mut sp = SystemProxy::default();
+        parse_proxy_list("127.0.0.1:1080", &mut sp);
+        assert_eq!(
+            sp.default,
+            Some(UpstreamProxy { kind: UpstreamKind::Http, host: "127.0.0.1".into(), port: 1080 })
+        );
+
+        let mut sp = SystemProxy::default();
+        parse_proxy_list("http=1.2.3.4:8080;https=1.2.3.4:8443;socks=127.0.0.1:1080", &mut sp);
+        assert_eq!(sp.http.as_ref().unwrap().port, 8080);
+        assert_eq!(sp.https.as_ref().unwrap().port, 8443);
+        assert_eq!(sp.socks.as_ref().unwrap().kind, UpstreamKind::Socks5);
+        // a port-443 target uses the https entry, anything else the http one
+        assert_eq!(sp.pick("example.com", 443).unwrap().port, 8443);
+        assert_eq!(sp.pick("example.com", 80).unwrap().port, 8080);
+
+        // a scheme in the address is tolerated (`http://1.2.3.4:8080`)
+        let mut sp = SystemProxy::default();
+        parse_proxy_list("http://1.2.3.4:8080", &mut sp);
+        assert_eq!(sp.default.as_ref().unwrap().host, "1.2.3.4");
+
+        // bypass: loopback always, plus exact / suffix / wildcard / <local>
+        let mut sp = SystemProxy::default();
+        parse_proxy_list("1.2.3.4:8080", &mut sp);
+        parse_bypass("example.com;*.internal;<local>", &mut sp);
+        assert!(sp.bypasses("127.0.0.1"));
+        assert!(sp.bypasses("localhost"));
+        assert!(sp.bypasses("example.com"));
+        assert!(sp.bypasses("www.example.com"));
+        assert!(sp.bypasses("host.internal"));
+        assert!(sp.bypasses("intranet"));
+        assert!(!sp.bypasses("other.org"));
+        assert!(sp.pick("127.0.0.1", 80).is_none());
+        assert!(sp.pick("other.org", 80).is_some());
+    }
+
+    /// "System internet" must chain through the OS proxy when there is one.
+    #[tokio::test]
+    async fn system_route_chains_through_the_os_proxy() {
+        // a fake upstream HTTP proxy: answers CONNECT, then echoes
+        let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uport = up.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut s, _)) = up.accept().await {
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while s.read(&mut b).await.unwrap_or(0) == 1 {
+                    head.push(b[0]);
+                    if head.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+                let mut buf = [0u8; 5];
+                if s.read_exact(&mut buf).await.is_ok() {
+                    let _ = s.write_all(&buf).await;
+                }
+            }
+        });
+        // and a target that must never be dialled directly
+        let up2 = UpstreamProxy { kind: UpstreamKind::Http, host: "127.0.0.1".into(), port: uport };
+        let out = chain_through(&up2, &Target { host: "example.invalid".into(), port: 443 })
+            .await
+            .expect("chain");
+        let mut out = out;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        out.write_all(b"hello").await.unwrap();
+        let mut back = [0u8; 5];
+        out.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"hello");
+    }
 
     /// The gate that keeps a dead proxy from taking the whole browser
     /// offline: a bound listener proves nothing, so both front-ends must

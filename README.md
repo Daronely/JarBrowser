@@ -19,7 +19,7 @@
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="Download JarBrowser.exe"/></a>
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="Download the .deb"/></a>
 
-**🆕 v4.9 — the liquid release:** the window is now **frameless with its own min / max / close** sitting level with the tabs (drag it, double-click it, resize it from any edge), tabs show **real site favicons**, the whole UI is **liquid glass**, and the light/dark switch moved into **Settings**. Under the hood: turning the VPN on no longer breaks tab creation (that was the "white page, no new tab" bug), connecting never reloads a page again, keyboard shortcuts work on **Persian / Arabic / Cyrillic** layouts, the dark theme no longer swallows what you type, WireGuard actually retransmits its handshake, and **the local proxy is finally alive** — v4.9.119 shipped a proxy whose listeners were never polled, so on Windows *no page loaded at all* ("not responding", no internet). The app now proves the proxy serves before any window uses it, and **VPN routing works on Linux too**. New: a **Network** setting with three modes — *System internet* (your own VPN is honoured), *No VPN*, and *Browser VPN* (this browser only). [Full release notes →](../../releases/latest)
+**🆕 v4.9 — the liquid release:** the window is now **frameless with its own min / max / close** sitting level with the tabs (drag it, double-click it, resize it from any edge), tabs show **real site favicons**, the whole UI is **liquid glass**, and the light/dark switch moved into **Settings**. Under the hood: turning the VPN on no longer breaks tab creation (that was the "white page, no new tab" bug), connecting never reloads a page again, keyboard shortcuts work on **Persian / Arabic / Cyrillic** layouts, the dark theme no longer swallows what you type, WireGuard actually retransmits its handshake, and **the local proxy is finally alive** — v4.9.119 shipped a proxy whose listeners were never polled, so on Windows *no page loaded at all* ("not responding", no internet). The app now proves the proxy serves before any window uses it, and **VPN routing works on Linux too**. New: a **Network** setting with three modes — *System internet* (your own VPN/proxy is followed), *No VPN*, and *Browser VPN* (this browser only) — switching instantly. Opening the app twice now says so, and closing the launcher hides it in the **system tray**. [Full release notes →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
@@ -145,7 +145,8 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 - 🪶 **Tiny & static** — ~3 MB exe, ~1 MB deb. No installer; runs from any folder.
 - 🚪 **Closes when you close it** — no WebView ghost processes left in Task Manager; the last window shutting means the whole jar is gone from RAM.
 - 📈 **Live VPN telemetry** — ping, throughput, uptime, sent/received and a rolling traffic sparkline in both the dock and the launcher; every saved config can show its parsed server / transport / TLS details.
-- 🧭 **Most-visited tiles** on the start page- 🌐 **Three ways to reach the internet** — a Network setting (Settings → Network) with **System internet** (use whatever your computer uses: your system VPN or proxy is honoured), **No VPN** (dial out directly, ignore the system proxy) and **Browser VPN** (a config routes *this browser only*). No-VPN ↔ Browser-VPN switches instantly; System internet needs a restart.
+- 🧭 **Most-visited tiles** on the start page- 🪟 **One launcher, and it lives in your tray** — opening the app twice says so in one sentence instead of failing, and closing the launcher (X) hides it into the **system tray** (left click brings it back, right click → Quit). `JARB_NO_TRAY=1` keeps close = quit.
+- 🌐 **Three ways to reach the internet** — a Network setting (Settings → Network) with **System internet** (follows your computer: system VPN, system proxy or PAC), **No VPN** (dial out directly, ignore the system proxy) and **Browser VPN** (a config routes *this browser only*). Switching is instant — no restart, nothing reloads.
  — this jar's own top sites, one click away.
 - 🛡 **Hardened against the web** — a page can never touch your vault, cookies, history, downloads folder, VPN configs or the window itself; those commands only answer internal pages.
 - 🧪 **Tested like it matters** — 78 unit + 4 E2E tests (WireGuard two-peer handshake, VLESS roundtrip incl. `type=ws`, SOCKS5 chain, local-proxy roundtrips) plus a 42-check headless UI matrix, all green in CI on both platforms.
@@ -166,7 +167,7 @@ Every copy of `JarBrowser.exe` **clones itself** into a new browser. Each copy �
 | OS | How |
 |---|---|
 | **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest) — put it anywhere, run it. That's the whole install. *(WebView2 Runtime — preinstalled on Win 10/11 — required.)* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.10.127-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.11.132-1_amd64.deb` |
 
 First run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
 
@@ -275,7 +276,7 @@ MIT — do whatever, no warranty.
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_ویندوز-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="دانلود JarBrowser.exe"/></a>
 <a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_لینوکس-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="دانلود deb"/></a>
 
-**🆕 v4.9 — ریلیزِ لیکویید:** پنجره دیگه نوارِ ویندوزی نداره؛ **دکمه‌های مینیمایز/ماکسیمایز/بستن هم‌سطحِ تب‌ها** نشستن (بکش، دابل‌کلیک کن، از هر لبه‌ای تغییر سایز بده)، تب‌ها **لوگوی واقعیِ سایت‌ها** رو نشون می‌دن، کل رابط کاربری **شیشه‌ای و نرم** شده و سوییچِ دارک/لایت رفت توی **تنظیمات**. زیرِ کاپوت: روشن‌کردن وی‌پی‌ان دیگه تب‌ساختن رو نمی‌شکنه (همون باگِ «صفحه سفید، تب جدید باز نمی‌شه»)، اتصال دیگه هیچ صفحه‌ای رو ری‌لود نمی‌کنه، **شورت‌کات‌ها با کیبورد فارسی/عربی/روسی هم کار می‌کنن**، توی تم تیره دیگه متنِ تایپ‌شده گم نمی‌شه، WireGuard بالاخره هندشیکش رو دوباره می‌فرسته و و **پروکسی محلی بالاخره کار می‌کنه** — نسخه‌های قبلی پروکسی‌ای داشتن که اصلاً کانکشن قبول نمی‌کرد و روی ویندوز هیچ صفحه‌ای باز نمی‌شد («نات ریسپانینگ»، بدون اینترنت). الان قبل از استفاده، خودِ برنامه سالم‌بودن پروکسی رو تست می‌کنه و **مسیریابی وی‌پی‌ان روی لینوکس هم کار می‌کنه**. جدید: تنظیم **Network** با سه حالت — «اینترنت سیستم» (وی‌پی‌ان خودت هم اعمال می‌شه)، «بدون وی‌پی‌ان» و «وی‌پی‌ان مرورگر» (فقط برای همین مرورگر). [یادداشت کامل ریلیز ←](../../releases/latest)
+**🆕 v4.9 — ریلیزِ لیکویید:** پنجره دیگه نوارِ ویندوزی نداره؛ **دکمه‌های مینیمایز/ماکسیمایز/بستن هم‌سطحِ تب‌ها** نشستن (بکش، دابل‌کلیک کن، از هر لبه‌ای تغییر سایز بده)، تب‌ها **لوگوی واقعیِ سایت‌ها** رو نشون می‌دن، کل رابط کاربری **شیشه‌ای و نرم** شده و سوییچِ دارک/لایت رفت توی **تنظیمات**. زیرِ کاپوت: روشن‌کردن وی‌پی‌ان دیگه تب‌ساختن رو نمی‌شکنه (همون باگِ «صفحه سفید، تب جدید باز نمی‌شه»)، اتصال دیگه هیچ صفحه‌ای رو ری‌لود نمی‌کنه، **شورت‌کات‌ها با کیبورد فارسی/عربی/روسی هم کار می‌کنن**، توی تم تیره دیگه متنِ تایپ‌شده گم نمی‌شه، WireGuard بالاخره هندشیکش رو دوباره می‌فرسته و و **پروکسی محلی بالاخره کار می‌کنه** — نسخه‌های قبلی پروکسی‌ای داشتن که اصلاً کانکشن قبول نمی‌کرد و روی ویندوز هیچ صفحه‌ای باز نمی‌شد («نات ریسپانینگ»، بدون اینترنت). الان قبل از استفاده، خودِ برنامه سالم‌بودن پروکسی رو تست می‌کنه و **مسیریابی وی‌پی‌ان روی لینوکس هم کار می‌کنه**. جدید: تنظیم **Network** با سه حالت — «اینترنت سیستم» (وی‌پی‌ان/پروکسی خودت هم اعمال می‌شه)، «بدون وی‌پی‌ان» و «وی‌پی‌ان مرورگر» (فقط برای همین مرورگر) — که فوری عوض می‌شه. باز کردن دوباره برنامه حالا پیام واضح می‌ده و بستن لانچر می‌برتش توی **System Tray**. [یادداشت کامل ریلیز ←](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
 
@@ -328,7 +329,7 @@ MIT — do whatever, no warranty.
 | سیستم | روش |
 |---|---|
 | **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر — هر جا دلت خواست بذار، اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل نصبه.)* |
-| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_4.10.127-1_amd64.deb` |
+| **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_4.11.132-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو همیشه از ریشه‌ی ثابت می‌خونه — هیچی به هم نمی‌ریزه.
 >
@@ -374,7 +375,7 @@ MIT — do whatever, no warranty.
 
 **一个程序。无限个隔离浏览器。内置用户态 VPN。免安装、免管理员权限。**
 
-**🆕 v4.9 — 液态版：** 窗口不再使用系统标题栏——**最小化 / 最大化 / 关闭三个按钮与标签页同高**（可拖动、双击最大化、任意边缘可调整大小），标签页显示**网站真实图标**，整套界面**液态玻璃化**，深浅色切换移入**设置**。底层修复：开启 VPN 不再导致标签页创建失败（即「白屏、新标签页打不开」），连接时不再重载任何页面，**波斯语 / 阿拉伯语 / 西里尔键盘布局下快捷键照常可用**，深色主题不再吞掉输入的文字，WireGuard 终于会重发握手，**本地代理终于真正可用**——此前版本的代理监听器从未被轮询，Windows 上**任何页面都打不开**（“未响应”、无网络）。现在程序会先自检代理是否真的能转发数据，并且 **VPN 路由在 Linux 上同样可用**。新增 **Network** 设置，三种模式：*系统网络*（遵循你系统自带的 VPN/代理）、*不使用 VPN*、*浏览器 VPN*（仅本浏览器）。[完整发布说明 →](../../releases/latest)
+**🆕 v4.9 — 液态版：** 窗口不再使用系统标题栏——**最小化 / 最大化 / 关闭三个按钮与标签页同高**（可拖动、双击最大化、任意边缘可调整大小），标签页显示**网站真实图标**，整套界面**液态玻璃化**，深浅色切换移入**设置**。底层修复：开启 VPN 不再导致标签页创建失败（即「白屏、新标签页打不开」），连接时不再重载任何页面，**波斯语 / 阿拉伯语 / 西里尔键盘布局下快捷键照常可用**，深色主题不再吞掉输入的文字，WireGuard 终于会重发握手，**本地代理终于真正可用**——此前版本的代理监听器从未被轮询，Windows 上**任何页面都打不开**（“未响应”、无网络）。现在程序会先自检代理是否真的能转发数据，并且 **VPN 路由在 Linux 上同样可用**。新增 **Network** 设置，三种模式：*系统网络*（遵循你系统自带的 VPN/代理）、*不使用 VPN*、*浏览器 VPN*（仅本浏览器），切换即时生效。重复打开程序会给出明确提示；关闭启动器会最小化到 **系统托盘**。[完整发布说明 →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
 
@@ -424,7 +425,7 @@ MIT — do whatever, no warranty.
 | 系统 | 方式 |
 |---|---|
 | **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**——放在任意位置直接运行，即装即用。*（需要 WebView2 Runtime——Win 10/11 已预装。）* |
-| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.10.127-1_amd64.deb` |
+| **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.11.132-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放到哪里都行——浏览器永远从固定根目录读数据，怎么搬都不会坏。
 
@@ -461,7 +462,7 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 
 **Один бинарник. Бесконечно изолированных браузеров. Встроенный VPN в user-space. Без установки и прав администратора.**
 
-**🆕 v4.9 — «жидкий» релиз:** у окна больше нет системного заголовка — **кнопки свернуть / развернуть / закрыть стоят вровень с вкладками** (перетаскивайте, двойной клик — развернуть, размер меняется за любой край), во вкладках **настоящие иконки сайтов**, весь интерфейс стал **«жидким стеклом»**, а переключатель темы переехал в **Настройки**. Под капотом: включение VPN больше не ломает создание вкладок (тот самый «белый экран, новая вкладка не открывается»), подключение больше не перезагружает ни одной страницы, **горячие клавиши работают при персидской / арабской / кириллической раскладке**, тёмная тема больше не «съедает» вводимый текст, WireGuard наконец повторяет рукопожатие, а **локальный прокси наконец-то жив** — в прошлых версиях его слушатели никогда не опрашивались, и в Windows **не открывалась ни одна страница** («не отвечает», нет интернета). Теперь приложение сначала проверяет, что прокси реально передаёт данные, и **маршрутизация VPN работает и в Linux**. Новое: настройка **Network** с тремя режимами — *системный интернет* (учитывается ваш системный VPN/прокси), *без VPN* и *VPN браузера* (только для этого браузера). [Полные заметки о релизе →](../../releases/latest)
+**🆕 v4.9 — «жидкий» релиз:** у окна больше нет системного заголовка — **кнопки свернуть / развернуть / закрыть стоят вровень с вкладками** (перетаскивайте, двойной клик — развернуть, размер меняется за любой край), во вкладках **настоящие иконки сайтов**, весь интерфейс стал **«жидким стеклом»**, а переключатель темы переехал в **Настройки**. Под капотом: включение VPN больше не ломает создание вкладок (тот самый «белый экран, новая вкладка не открывается»), подключение больше не перезагружает ни одной страницы, **горячие клавиши работают при персидской / арабской / кириллической раскладке**, тёмная тема больше не «съедает» вводимый текст, WireGuard наконец повторяет рукопожатие, а **локальный прокси наконец-то жив** — в прошлых версиях его слушатели никогда не опрашивались, и в Windows **не открывалась ни одна страница** («не отвечает», нет интернета). Теперь приложение сначала проверяет, что прокси реально передаёт данные, и **маршрутизация VPN работает и в Linux**. Новое: настройка **Network** с тремя режимами — *системный интернет* (учитывается ваш системный VPN/прокси), *без VPN* и *VPN браузера* (только для этого браузера), переключение мгновенное. Повторный запуск теперь понятно сообщает, что программа уже открыта, а закрытие лаунчера сворачивает его в **системный трей**. [Полные заметки о релизе →](../../releases/latest)
 
 📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки, welcome.
 
@@ -539,5 +540,5 @@ JarBrowser 的相当一部分是 **AI 智能体与代码库「共鸣」出来的
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v4.10.127 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v4.11.132 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>

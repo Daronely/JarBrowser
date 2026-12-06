@@ -6,6 +6,80 @@
 
 ---
 
+## v4.11.132 — one launcher, a tray, and a network switch that actually switches
+
+Three owner requests plus a bug hunt.
+
+### 🪟 Opening the app twice
+
+1. **A second copy no longer fails with a baffling error** — it says what is
+   going on. Two processes shared one profile's WebView2 user-data folder with
+   different browser arguments, which WebView2 refuses, so the second copy
+   produced a window that could not build a tab (or nothing at all). There is
+   now a per-profile single-instance lock (`profiles/<name>/instance.lock`
+   holding the PID): the launcher says *"The launcher is already open — bring
+   it to the front, or look for it in the system tray"*, a jar says *"The jar
+   "X" is already open"*, and the launcher plus any number of different jars
+   still run side by side.
+2. **A crashed process cannot lock you out forever.** The lock is only
+   honoured while its PID is alive; a dead PID is treated as stale and taken
+   over. The liveness check distinguishes *no such process*
+   (`ERROR_INVALID_PARAMETER`) from *access denied* — treating every failure
+   as "alive" would have blocked startup permanently after a crash.
+
+### 🧈 Closing the launcher
+
+3. **The X button now puts the launcher in the system tray** (Windows): the
+   window hides, the process keeps running, and the tray icon brings it back
+   (left click) or quits for real (right click → Quit). Jar windows still
+   close normally — that is how you close a browser. `JARB_NO_TRAY=1` keeps
+   the old "close = quit".
+
+### 🌐 "I switched the network mode and nothing happened until a restart"
+
+4. **Switching the Network mode is instant now — no restart, ever.** All three
+   modes run the *same* local proxy and differ only in the route inside it, so
+   changing the mode applies to the very next connection and no window is
+   rebuilt. The old "System internet needs a restart" caveat is gone.
+5. **System internet really follows your computer.** It reads the OS proxy
+   settings (Windows: the per-user `Internet Settings` key — `ProxyEnable`,
+   `ProxyServer` incl. per-scheme entries, `ProxyBypass`; Linux: the `*_proxy`
+   env vars) and chains through it with `CONNECT` (or SOCKS5 when the OS says
+   socks), honouring the bypass list, loopback and `<local>`. With no proxy
+   configured it dials directly, which still follows the system routing table
+   — so a TUN-based system VPN is used either way. A PAC script is *not*
+   evaluated (that needs a JS engine); `JARB_NO_PROXY=1` remains the escape
+   hatch, since it leaves the webviews on the OS stack entirely.
+
+### 🐛 Found while hunting
+
+6. **`start_local_proxy` could deadlock inside a runtime** — the new
+   "prove it serves" gate spawned work on the runtime and then blocked the
+   calling thread waiting for it. It is `async` now (main drives it with
+   `vpn_rt.block_on`, which is also what makes the binds land on the runtime
+   that polls the accept loops).
+7. **The network mode was applied before the proxy existed**, so the first
+   connections ignored it — `start_local_proxy` now applies the mode the
+   moment the listener is up, and a test asserts the mode→route mapping
+   (`set_mode_switches_the_served_route_immediately`).
+8. **Linux showed nothing when a second instance was refused** (stderr only,
+   invisible from a `.desktop` launcher): it now also tries `zenity` and
+   `notify-send`.
+
+### 🧪 Quality
+
+- **84 unit + 4 E2E green** (new: mode→route, OS-proxy parsing + bypass,
+  chaining through an upstream proxy, stale-lock takeover), clippy 0 warnings
+  on Linux *and* for the Windows target, 101-check UI matrix + 42-check verify
+  suite green.
+- Verified on a real window: a second launcher and a second copy of the same
+  jar are both refused with the right sentence, a dead PID in the lock does
+  not block startup, and in *System internet* mode the traffic really goes
+  through the OS proxy (the fake upstream logged `CONNECT jarbtest2.local:8124`
+  while the page loaded).
+
+---
+
 ## v4.10.127 — three ways to reach the internet
 
 **Owner request:** "when I hit VPN it does not connect to my *system* VPN — give
