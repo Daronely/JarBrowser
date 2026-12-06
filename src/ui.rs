@@ -195,6 +195,36 @@ fn lighten(hex: &str) -> String {
     format!("#{:02X}{:02X}{:02X}", mix(r), mix(g), mix(b))
 }
 
+/// The app's own scrollbars, shared by every internal page (light and dark
+/// shells, the launcher sections, the VPN dock).
+///
+/// Two rules make this actually render:
+///  1. `scrollbar-width` / `scrollbar-color` must NOT be set anywhere on a
+///     page that wants these — Chromium drops `::-webkit-scrollbar` the
+///     moment one of them is present (that is why the tab strip grew a real
+///     Windows bar under the "+" button in v4.9.123).
+///  2. the thumb is drawn with a transparent border + `background-clip`, so
+///     it floats with padding inside the track instead of touching the edges.
+///
+/// `scrollbar-gutter` keeps the layout from jumping when a page starts
+/// overflowing.
+const SCROLLBAR_CSS: &str = r#"
+/* ---- JarBrowser scrollbars (never the OS default) ---- */
+html { scrollbar-gutter:stable; }
+::-webkit-scrollbar { width:12px; height:12px; }
+::-webkit-scrollbar-track { background:transparent; }
+::-webkit-scrollbar-thumb {
+  background:var(--sb-thumb); border-radius:999px;
+  border:3px solid transparent; background-clip:content-box;
+  transition:background .18s;
+}
+::-webkit-scrollbar-thumb:hover { background:var(--sb-thumb-h); background-clip:content-box; }
+::-webkit-scrollbar-thumb:active { background:var(--jb); background-clip:content-box; }
+::-webkit-scrollbar-corner { background:transparent; }
+::-webkit-scrollbar-button { display:none; width:0; height:0; }
+textarea::-webkit-resizer { background:transparent; }
+"#;
+
 /// Shared page shell: fonts, tokens, buttons — light theme, English, LTR.
 /// Every token below has a dark twin in `shell_dark`, so page CSS written
 /// against the tokens themes for free (light/dark per jar).
@@ -219,11 +249,13 @@ pub fn shell(title: &str, accent: &str, extra: &str) -> String {
   --btn-line:#d4dbe9; --btn-hover:#f0f3fa;
   --row-bg:#fbfcfe; --glyph-bg:#EEF1F7; --glyph-ink:{a_tint};
   --bg-veil:rgba(248,250,253,.88);
+  --sb-thumb:rgba(26,35,51,.20); --sb-thumb-h:rgba(26,35,51,.36);
   --radius:14px;
 }}
 * {{ box-sizing:border-box; }}
 :focus-visible {{ outline:2px solid var(--focus); outline-offset:2px; }}
 html,body {{ margin:0; padding:0; }}
+{scrollbars}
 body {{
   font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
   color:var(--ink); background:var(--bg);
@@ -272,6 +304,7 @@ button {{ color:inherit; }}
         a_sel = a_sel,
         a_sh = a_sh,
         a_on = a_on,
+        scrollbars = SCROLLBAR_CSS,
         extra = extra,
     )
 }
@@ -295,11 +328,13 @@ pub fn shell_dark(title: &str, accent: &str, extra: &str) -> String {
   --btn-line:#262f3e; --btn-hover:#1a2130;
   --row-bg:#131924; --glyph-bg:#1a2130; --glyph-ink:{a_tint};
   --bg-veil:rgba(13,17,23,.88);
+  --sb-thumb:rgba(230,237,243,.16); --sb-thumb-h:rgba(230,237,243,.30);
   --radius:16px;
 }}
 * {{ box-sizing:border-box; }}
 :focus-visible {{ outline:2px solid var(--focus); outline-offset:2px; }}
 html,body {{ margin:0; padding:0; }}
+{scrollbars}
 body {{
   font-family:'InterVar','Segoe UI Variable','Segoe UI',system-ui,sans-serif;
   color:var(--ink); background:var(--bg);
@@ -352,6 +387,7 @@ button {{ color:inherit; }}
         a_ring = a_ring,
         a_glow = a_glow,
         a_on = a_on,
+        scrollbars = SCROLLBAR_CSS,
         extra = extra,
     )
 }
@@ -800,7 +836,7 @@ header .grow { flex:1; }
   box-shadow:0 26px 54px -22px rgba(0,0,0,.85), 0 0 0 1px var(--VARC), 0 1px 0 rgba(255,255,255,.07) inset; }
 .card:active { transform:translateY(-2px) scale(.995); }
 .card .halo { position:absolute; top:-70px; right:-80px; width:230px; height:230px; border-radius:50%;
-  background:radial-gradient(closest-side, VARC5, transparent); opacity:.6; transition:opacity .2s; }
+  background:radial-gradient(closest-side, var(--VARC5), transparent); opacity:.6; transition:opacity .2s; }
 .card:hover .halo { opacity:.95; }
 /* freshly-sealed jar: celebrate it */
 .card.fresh { animation:freshjar 2.4s ease-out 1; border-color:var(--VARC); }
@@ -810,8 +846,8 @@ header .grow { flex:1; }
 @keyframes freshpop { 0% { transform:scale(1);} 40% { transform:scale(1.18) rotate(-4deg);} 100% { transform:scale(1);} }
 .card .row1 { display:flex; align-items:center; gap:15px; position:relative; }
 .card .glyph { width:56px; height:56px; border-radius:17px; flex-shrink:0; display:flex; align-items:center;
-  justify-content:center; background:linear-gradient(150deg, VARC8, #10151f);
-  border:1px solid var(--VARC); box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 8px 20px -8px VARC5;
+  justify-content:center; background:linear-gradient(150deg, var(--VARC8), #10151f);
+  border:1px solid var(--VARC); box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 8px 20px -8px var(--VARC5);
   transition:transform .18s; }
 .card:hover .glyph { transform:scale(1.06) rotate(-2deg); }
 .card .meta { flex:1; min-width:0; }
@@ -834,7 +870,7 @@ header .grow { flex:1; }
 .abtn.launch { background:var(--VARCB); border-color:var(--VARCB);
   color:#fff; font-weight:700;
   text-shadow:0 1px 2px rgba(0,0,0,.35); }
-.abtn.launch:hover { filter:brightness(1.18); box-shadow:0 8px 20px -8px VARC5; }
+.abtn.launch:hover { filter:brightness(1.18); box-shadow:0 8px 20px -8px var(--VARC5); }
 .abtn.del:hover { color:#ff8f85; border-color:#4b2321; background:#1d1113; }
 /* ---------- empty ---------- */
 .empty { grid-column:1/-1; text-align:center; padding:74px 20px 60px; }
@@ -861,11 +897,7 @@ header .grow { flex:1; }
 #panel .pclose { margin-left:auto; background:none; border:none; color:#5d6980; font-size:17px;
   cursor:pointer; padding:6px 10px; border-radius:9px; }
 #panel .pclose:hover { color:#e6edf3; background:#1a2130; }
-#panel .pbody { padding:22px; overflow-y:auto; flex:1; overscroll-behavior:contain;
-  scrollbar-width:thin; scrollbar-color:#2c3546 transparent; }
-#panel .pbody::-webkit-scrollbar { width:6px; }
-#panel .pbody::-webkit-scrollbar-thumb { background:#2c3546; border-radius:4px; }
-#panel .pbody::-webkit-scrollbar-track { background:transparent; }
+#panel .pbody { padding:22px; overflow-y:auto; flex:1; overscroll-behavior:contain; }
 #panel label { display:block; color:#8b98ab; font-size:.72rem; font-weight:650; letter-spacing:.08em;
   text-transform:uppercase; margin:0 0 8px; }
 #panel .field + .field { margin-top:24px; }
@@ -1084,7 +1116,7 @@ svg.ic { vertical-align:-2px; flex-shrink:0; }
   <div id="sec-settings" class="secload" data-page="settings" style="display:none"><div class="secl-spin">{ispin}</div><div>Preparing settings…</div></div>
 </div>
 <div id="veil"></div>
-<aside id="panel" role="dialog" aria-modal="true" aria-label="Edit jar" aria-hidden="true"></aside>"#,
+<aside id="panel" role="dialog" aria-modal="true" aria-label="Edit jar" aria-hidden="true" inert></aside>"#,
         jar = launcher_logo_img(56),
         capjar = launcher_logo_img(22),
         imin = icon("min", 14),
@@ -1162,11 +1194,17 @@ function openPanel(name) {{
   panel.style.setProperty('--PC', PALETTE[curColor] || '#FFB020');
   panel.classList.add('on'); veil.classList.add('on');
   panel.setAttribute('aria-hidden', 'false');
+  // a dialog that is only translated off-screen stays in the tab order (a
+  // keyboard user could Tab into it and press Enter on an invisible
+  // "Delete this browser…"); `inert` takes it out of the order and the
+  // a11y tree while it is closed
+  panel.inert = false;
   setTimeout(function () {{ var i = document.getElementById('p-name'); if (i) i.focus(); }}, 240);
 }}
 function closePanel() {{
   panel.classList.remove('on'); veil.classList.remove('on');
   panel.setAttribute('aria-hidden', 'true');
+  panel.inert = true;
   cur = null;
   // hand focus back to the control that opened the panel
   if (lastEdit && document.body.contains(lastEdit)) {{ try {{ lastEdit.focus(); }} catch (e) {{}} }}
@@ -1227,6 +1265,16 @@ panel.addEventListener('click', function (e) {{
 panel.addEventListener('keydown', function (e) {{
   if (e.key === 'Enter' && e.target.id === 'p-name') {{ e.preventDefault();
     document.getElementById('p-save').click(); }}
+  // focus trap: Tab must not walk out of an aria-modal dialog into the page
+  if (e.key === 'Tab') {{
+    var f = panel.querySelectorAll('button, input, [tabindex]:not([tabindex="-1"])');
+    var vis = [];
+    for (var i = 0; i < f.length; i++) if (!f[i].disabled && f[i].offsetParent !== null) vis.push(f[i]);
+    if (!vis.length) return;
+    var first = vis[0], last = vis[vis.length - 1];
+    if (e.shiftKey && document.activeElement === first) {{ e.preventDefault(); last.focus(); }}
+    else if (!e.shiftKey && document.activeElement === last) {{ e.preventDefault(); first.focus(); }}
+  }}
 }});
 
 // ---------------- the frameless window ----------------
@@ -1278,6 +1326,14 @@ document.addEventListener('create-done', function () {{
 // the celebration used to vanish along with the busy button reset). Runs
 // slightly deferred so the grid has rendered.
 setTimeout(function () {{
+  if (window.__jarbToast) {{
+    // same reason as __jarbFresh: a toast evaluated right after load_html
+    // lands on the OLD document, so Rust embeds it here instead. Without it
+    // every rename / recolor / delete confirmation (and every error) was
+    // silently lost.
+    JarBrowser.toast(window.__jarbToast.msg, window.__jarbToast.ok);
+    window.__jarbToast = null;
+  }}
   if (!window.__jarbFresh) return;
   var name = window.__jarbFresh;
   var card = null;
@@ -1376,6 +1432,27 @@ pub fn chrome_page(app: &jbl::App) -> String {
  .tab:hover .x, .tab.on .x, .tab:focus-within .x {{ display:flex; }}
  .tab .x:hover {{ background:#313b4e; color:#e4ebf3; }}
  .tab .x:active {{ transform:scale(.84); }}
+ /* ---------- loading: a spinner in the tab + a shimmer bar under the strip ---------- */
+ .tab.loading .fav {{ background:transparent !important; position:relative; }}
+ .tab.loading .fav > * , .tab.loading .fav {{ color:transparent; }}
+ .tab.loading .fav img {{ opacity:0; }}
+ .tab.loading .fav::after {{
+   content:''; position:absolute; inset:1px; border-radius:50%;
+   border:2px solid rgba(255,255,255,.16); border-top-color:var(--jb);
+   animation:jbspin .7s linear infinite;
+ }}
+ @keyframes jbspin {{ to {{ transform:rotate(360deg); }} }}
+ #jload {{ position:absolute; left:0; right:0; bottom:0; height:2px; overflow:hidden;
+   pointer-events:none; opacity:0; transition:opacity .25s; z-index:5; }}
+ #jload.on {{ opacity:1; }}
+ #jload::before {{ content:''; position:absolute; top:0; bottom:0; width:38%;
+   background:linear-gradient(90deg, transparent, var(--jb), transparent);
+   animation:jbload 1.05s cubic-bezier(.4,0,.2,1) infinite; }}
+ @keyframes jbload {{ from {{ left:-40%; }} to {{ left:100%; }} }}
+ #fav .ic-star {{ transition:transform .18s cubic-bezier(.2,1.6,.4,1); }}
+ #fav.on {{ color:var(--jb); }}
+ #fav.on .ic-star {{ fill:currentColor; }}
+ #fav:active .ic-star {{ transform:scale(.8); }}
  #newtab {{ width:30px; height:30px; border-radius:10px; text-align:center; margin-bottom:2px;
    display:flex; align-items:center; justify-content:center; align-self:flex-end; flex-shrink:0;
    color:#8492a8; background:transparent; border:none; font:inherit; cursor:pointer;
@@ -1393,8 +1470,8 @@ pub fn chrome_page(app: &jbl::App) -> String {
  #wmax .ic-restore {{ display:none; }}
  #wmax.on .ic-restore {{ display:block; }}
  #wmax.on .ic-max {{ display:none; }}
- /* ---------- toolbar: liquid glass ---------- */
- #bar {{ display:flex; align-items:center; gap:5px; padding:7px 10px 8px; flex:1;
+  /* ---------- toolbar: liquid glass ---------- */
+  #bar {{ display:flex; align-items:center; gap:5px; padding:7px 10px 8px; flex:1;
    background:rgba(20,27,40,.86);
    -webkit-backdrop-filter:blur(16px) saturate(1.3); backdrop-filter:blur(16px) saturate(1.3);
    box-shadow:0 1px 0 #0a0d13, 0 6px 20px -12px rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.04) inset; }}
@@ -1447,10 +1524,12 @@ pub fn chrome_page(app: &jbl::App) -> String {
       <input id="url" placeholder="Search or enter address" spellcheck="false" autocomplete="off"/>
     </div>
     <button class="act" id="vpn" title="VPN panel (Ctrl+P)">{ivpn}</button>
+    <button class="act" id="fav" title="Add to favorites (Ctrl+D)" aria-label="Add to favorites" aria-pressed="false">{istar}</button>
     <button class="act" id="history" title="History (Ctrl+H)">{ihist}</button>
     <button class="act" id="vault" title="Passwords (Ctrl+J)">{ivault}</button>
     <button class="act" id="settings" title="Settings" aria-label="Settings">{igear}</button>
   </div>
+  <div id="jload" aria-hidden="true"></div>
 </div>
 <script>
 {ident}
@@ -1471,6 +1550,10 @@ function hue(u){{
   return h;
 }}
 function closeSug(){{
+  // the debounce timer must die with the dropdown: Escape/Enter inside the
+  // 160 ms window used to let the timer fire afterwards and re-open the
+  // overlay on top of the page the user just navigated to
+  if (sugTimer) {{ clearTimeout(sugTimer); sugTimer = null; }}
   SUG=[]; SUG_SEL=-1;
   JarBrowser.send({{cmd:'sugclose'}});
 }}
@@ -1496,7 +1579,9 @@ function render(){{
     }}
     d.setAttribute('data-i', i);
     d.classList.toggle('on', i===ACTIVE);
+    d.classList.toggle('loading', !!t.loading);
     d.setAttribute('aria-selected', i===ACTIVE ? 'true' : 'false');
+    d.setAttribute('aria-busy', t.loading ? 'true' : 'false');
     var title = t.title || 'New Tab';
     var fav = d.querySelector('.fav'), tt = d.querySelector('.t'), x = d.querySelector('.x');
     if (tt.textContent !== title) tt.textContent = title;
@@ -1531,6 +1616,18 @@ function render(){{
     if (row && fill) row.insertBefore(nt, fill); else box.appendChild(nt);
   }}
   if (document.activeElement !== el('url') && TABS[ACTIVE]) {{ el('url').value = TABS[ACTIVE].url || ''; }}
+  // toolbar state that follows the ACTIVE tab: the favorites star and the
+  // loading bar
+  var act = TABS[ACTIVE] || {{}};
+  var fb = el('fav');
+  if (fb) {{
+    var on = !!act.fav;
+    fb.classList.toggle('on', on);
+    fb.setAttribute('aria-pressed', on ? 'true' : 'false');
+    fb.title = on ? 'Remove from favorites (Ctrl+D)' : 'Add to favorites (Ctrl+D)';
+  }}
+  var lb = el('jload');
+  if (lb) lb.classList.toggle('on', !!act.loading);
 }}
 // keyboard: a focused tab switches with Enter/Space, closes with Delete
 document.getElementById('tabs').addEventListener('keydown', function(e){{
@@ -1592,6 +1689,7 @@ document.addEventListener('click', function (e) {{
   if (id==='vault') {{ JarBrowser.send({{cmd:'vault'}}); return; }}
   if (id==='history') {{ JarBrowser.send({{cmd:'history'}}); return; }}
   if (id==='vpn') {{ JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
+  if (id==='fav') {{ JarBrowser.send({{cmd:'favtoggle'}}); return; }}
   if (id==='settings') {{ JarBrowser.send({{cmd:'settings'}}); return; }}
   if (id==='wmin') {{ JarBrowser.send({{cmd:'winmin'}}); return; }}
   if (id==='wmax') {{ JarBrowser.send({{cmd:'winmax'}}); return; }}
@@ -1661,7 +1759,7 @@ el('url').addEventListener('dblclick', function(){{ this.select(); }});
 document.addEventListener('keydown', function(e){{
   if (e.key!=='Enter' && e.key!==' ') return;
   var b = e.target.closest ? e.target.closest('button') : null;
-  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='history'||b.id==='settings'||b.id==='newtab'||b.id==='wmin'||b.id==='wmax'||b.id==='wclose')) {{
+  if (b && (b.id==='back'||b.id==='fwd'||b.id==='reload'||b.id==='vault'||b.id==='vpn'||b.id==='fav'||b.id==='history'||b.id==='settings'||b.id==='newtab'||b.id==='wmin'||b.id==='wmax'||b.id==='wclose')) {{
     // preventDefault for BOTH keys: Enter already activates a button
     // natively, so calling click() on top of it fired every toolbar action
     // twice (two history steps, dock open+close, theme toggled back)
@@ -1686,7 +1784,7 @@ document.getElementById('tabs').addEventListener('wheel', function (e) {{
 }}, {{ passive: false }});
 // physical keys (e.code), not characters: a Persian layout must still get
 // Ctrl+H / Ctrl+T / Ctrl+W
-var HKC = {{KeyT:'t',KeyW:'w',KeyJ:'j',KeyH:'h',KeyP:'p',KeyR:'r',KeyL:'l'}};
+var HKC = {{KeyT:'t',KeyW:'w',KeyJ:'j',KeyH:'h',KeyP:'p',KeyR:'r',KeyL:'l',KeyD:'d'}};
 function hk(e){{
   var code = e.code || '';
   if (HKC[code]) return HKC[code];
@@ -1694,12 +1792,20 @@ function hk(e){{
   if (code === 'ArrowLeft' || e.key === 'ArrowLeft') return 'back';
   if (code === 'ArrowRight' || e.key === 'ArrowRight') return 'fwd';
   var k = (e.key || '').toLowerCase();
-  return (k.length === 1 && 'twjhprl'.indexOf(k) >= 0) ? k : null;
+  return (k.length === 1 && 'twjhprld'.indexOf(k) >= 0) ? k : null;
 }}
 window.addEventListener('keydown', function(e){{
+  // only a REAL key press (page JS cannot reach this document, but the
+  // forwarder in the tab webview can post synthetic events at us)
+  if (e.isTrusted === false) return;
   var c=e.ctrlKey||e.metaKey;
   var k = hk(e);
   if (!k) return;
+  // never steal a shortcut while the omnibox has the caret (Ctrl+R while
+  // typing a URL reloaded the page under the user's hands)
+  var tg = e.target || {{}};
+  var tag = (tg.tagName || '').toUpperCase();
+  if (k !== 'tab' && k !== 'l' && (tag === 'INPUT' || tag === 'TEXTAREA' || tg.isContentEditable)) return;
   if (c && !e.altKey) {{
     if (k==='tab') {{ e.preventDefault(); JarBrowser.send({{cmd:'nexttab', dir:(e.shiftKey?-1:1)}}); return; }}
     if (k==='l') {{ e.preventDefault(); JarChrome.focusOmni(); return; }}
@@ -1709,6 +1815,7 @@ window.addEventListener('keydown', function(e){{
     if (k==='h') {{ e.preventDefault(); JarBrowser.send({{cmd:'history'}}); return; }}
     if (k==='p') {{ e.preventDefault(); JarBrowser.send({{cmd:'vpntoggle'}}); return; }}
     if (k==='r') {{ e.preventDefault(); JarBrowser.send({{cmd:'reload'}}); return; }}
+    if (k==='d') {{ e.preventDefault(); JarBrowser.send({{cmd:'favtoggle'}}); return; }}
   }} else if (e.altKey && !c) {{
     if (k==='back') {{ e.preventDefault(); JarBrowser.send({{cmd:'back'}}); }}
     else if (k==='fwd') {{ e.preventDefault(); JarBrowser.send({{cmd:'forward'}}); }}
@@ -1721,6 +1828,7 @@ window.addEventListener('keydown', function(e){{
         name = esc(&app.name),
         ivault = icon("key", 15),
         ivpn = icon("bolt", 15),
+        istar = icon("star", 15),
         ihist = icon("history", 15),
         iback = icon("back", 16),
         ifwd = icon("fwd", 16),
@@ -1743,6 +1851,7 @@ pub fn newtab_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let engine = app.engine();
     let sites = app.sites();
+    let favorites = app.favorites();
 
     // most-visited tiles (this jar only): the sites it actually uses
     let mut top: Vec<&jbl::SiteEntry> = sites.iter().collect();
@@ -1767,6 +1876,37 @@ pub fn newtab_page(app: &jbl::App) -> String {
     }
     let tiles_html = if tiles.is_empty() { String::new() } else {
         format!(r#"<div class="tiles">{tiles}</div>"#, tiles = tiles)
+    };
+
+    // favorites: the pages this jar starred, newest first (max 12 here; the
+    // full list lives on the Favorites page)
+    let mut favs = String::new();
+    for f in favorites.iter().take(12) {
+        let letter = f
+            .host
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".into());
+        favs.push_str(&format!(
+            r#"<button class="tile fav" data-cmd="navigate" data-v="{u}" title="{t} — {u}">
+  <span class="tg">{letter}</span><span class="tt">{t}</span><span class="tv">{h}</span>
+</button>"#,
+            u = esc(&f.url),
+            t = esc(&f.title),
+            h = esc(&f.host),
+            letter = esc(&letter),
+        ));
+    }
+    let favs_html = if favs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="favhead"><span>Favorites</span><button class="link" data-cmd="favorites">See all ({n})</button></div>
+<div class="tiles">{favs}</div>"#,
+            favs = favs,
+            n = favorites.len()
+        )
     };
     let dark = app.theme() == "dark";
     let a_glow = rgba_of(accent, if dark { 0.16 } else { 0.10 });
@@ -1814,6 +1954,13 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
 .quick {{ display:flex; gap:9px; justify-content:center; margin-top:27px; flex-wrap:wrap; }}
 .tiles {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin:24px 0 0; }}
 @media (max-width:560px) {{ .tiles {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+.favhead {{ display:flex; align-items:baseline; justify-content:space-between; margin:26px 2px -12px;
+  color:var(--sub); font-size:.72rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase; }}
+.favhead .link {{ background:none; border:none; padding:0; cursor:pointer; font:inherit; font-size:.72rem;
+  font-weight:600; letter-spacing:0; text-transform:none; color:var(--jb); }}
+.favhead .link:hover {{ text-decoration:underline; }}
+.tile.fav .tg {{ background:var(--jb); color:{a_on}; }}
+.tile.fav .tv {{ max-width:38%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
 .tile {{ display:flex; align-items:center; gap:9px; padding:9px 11px; border:1px solid var(--line);
   border-radius:12px; background:var(--card); cursor:pointer; font:inherit; color:var(--ink);
   text-align:left; transition:transform .13s, border-color .13s, box-shadow .13s; min-width:0; }}
@@ -1847,6 +1994,7 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
   </div>
   <div class="engines">{chips}</div>
+  {favs}
   {tiles}
 </div></div>
 <script>
@@ -1860,11 +2008,108 @@ document.getElementById('q').addEventListener('keydown', function (e) {{
 }});
 document.getElementById('q').focus();
 </script></body></html>"#,
-        shell = shell_themed(app, &format!("{} — JarBrowser", esc(&app.name)), accent, &extra),
+        shell = shell_themed(app, &format!("{} — JarBrowser", app.name), accent, &extra),
         jar = jar_svg(accent, 96),
         name = esc(&app.name),
         chips = chips,
+        favs = favs_html,
         tiles = tiles_html,
+        ident = identity_js(app),
+    )
+}
+
+/// The per-jar favorites: every starred page, searchable, removable.
+pub fn favorites_page(app: &jbl::App) -> String {
+    let accent = jbl::color_hex(app.color);
+    let favorites = app.favorites();
+    let dark = app.theme() == "dark";
+
+    let mut rows = String::new();
+    if favorites.is_empty() {
+        rows.push_str(
+            r#"<div class="empty">No favorites yet.<br>Star a page with the toolbar star (or Ctrl+D) and it lands here — private to this jar.</div>"#,
+        );
+    }
+    for f in &favorites {
+        let letter = f
+            .host
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".into());
+        rows.push_str(&format!(
+            r#"<div class="frow" data-search="{t} {h} {u}">
+  <button class="open" data-cmd="navigate" data-v="{u}" title="{u}">
+    <span class="glyph">{letter}</span>
+    <span class="info"><span class="title">{t}</span><span class="meta">{h} · {u}</span></span>
+  </button>
+  <button class="btn danger" data-cmd="favremove" data-v="{u}" aria-label="Remove {t} from favorites">Remove</button>
+</div>"#,
+            t = esc(&f.title),
+            h = esc(&f.host),
+            u = esc(&f.url),
+            letter = esc(&letter),
+        ));
+    }
+
+    let extra = format!(
+        r#"
+.wrap {{ max-width:880px; margin:0 auto; padding:28px 20px 40px; }}
+.head {{ display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }}
+.head h1 {{ font-size:21px; display:flex; align-items:center; gap:11px; }}
+.head h1 svg {{ color:var(--jb); }}
+#filter {{ width:100%; font:inherit; font-size:13.5px; padding:11px 17px; margin-bottom:12px;
+  border:1.5px solid var(--input-line); border-radius:12px; outline:none; background:var(--input-bg);
+  color:var(--ink); transition:border-color .13s, box-shadow .13s; }}
+#filter:focus {{ border-color:var(--jb); box-shadow:0 0 0 4px {a_foc}; }}
+.frow {{ display:flex; align-items:center; gap:10px; padding:8px 10px 8px 8px; border:1px solid var(--line);
+  border-radius:13px; margin-bottom:8px; background:var(--row-bg);
+  transition:border-color .12s, transform .12s, box-shadow .12s; }}
+.frow:hover {{ border-color:var(--jb); transform:translateY(-1px); box-shadow:0 6px 18px -12px rgba(16,24,40,.3); }}
+.frow .open {{ flex:1; min-width:0; display:flex; align-items:center; gap:14px; background:none; border:none;
+  padding:4px 6px; cursor:pointer; font:inherit; color:var(--ink); text-align:left; border-radius:10px; }}
+.frow .glyph {{ width:38px; height:38px; border-radius:11px; flex-shrink:0; background:var(--glyph-bg);
+  color:var(--glyph-ink); font-weight:700; font-size:16px; display:flex; align-items:center; justify-content:center; }}
+.frow .info {{ flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }}
+.frow .title {{ font-weight:600; font-size:.92rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.frow .meta {{ color:var(--sub); font-size:.76rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+.frow .btn {{ flex-shrink:0; padding:7px 13px; font-size:.82rem; }}
+.summary {{ color:var(--sub); font-size:.85rem; margin-bottom:12px; }}
+.summary b {{ color:var(--ink); }}
+.empty {{ color:var(--sub); text-align:center; padding:52px 12px; line-height:2.1; }}
+.card {{ padding:16px 18px; }}
+"#,
+        a_foc = rgba_of(accent, if dark { 0.22 } else { 0.15 }),
+    );
+
+    format!(
+        r#"{shell}<div class="wrap">
+  <div class="head">
+    <h1>{istar} Favorites</h1>
+    <button class="btn" data-cmd="home">← Back</button>
+  </div>
+  <div class="card">
+    <div class="summary"><b>{total}</b> starred · private to <b>{name}</b></div>
+    <input id="filter" placeholder="Search favorites…"/>
+    {rows}
+  </div>
+</div>
+<script>
+{ident}
+JarBrowser.bind(document);
+document.getElementById('filter').addEventListener('input', function () {{
+  var v = this.value.toLowerCase();
+  document.querySelectorAll('.frow').forEach(function (r) {{
+    var s = (r.getAttribute('data-search') || '').toLowerCase();
+    r.style.display = (s.indexOf(v) !== -1) ? '' : 'none';
+  }});
+}});
+</script></body></html>"#,
+        shell = shell_themed(app, "Favorites", accent, &extra),
+        istar = icon("star", 17),
+        total = favorites.len(),
+        name = esc(&app.name),
+        rows = rows,
         ident = identity_js(app),
     )
 }
@@ -1973,14 +2218,14 @@ pub fn vault_page(app: &jbl::App) -> String {
   </div>
   <div class="card">
     <input id="filter" placeholder="Search logins…"/>
-    <button class="btn" id="addrow-btn" data-cmd="pwdadd"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Add manually</button>
+    <button class="btn" id="addrow-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Add manually</button>
     <div id="addform">
       <div class="af-row"><label>Site</label><input id="af-host" placeholder="example.com" spellcheck="false"/></div>
       <div class="af-row"><label>Username</label><input id="af-user" placeholder="you@example.com" spellcheck="false" autocomplete="off"/></div>
       <div class="af-row"><label>Password</label><input id="af-pass" type="password" placeholder="••••••••" autocomplete="off"/></div>
       <div class="af-row af-btns">
         <button class="btn primary" id="af-save" data-cmd="pwdsave2">Save login</button>
-        <button class="btn ghost" id="af-cancel" data-cmd="pwdcancel">Cancel</button>
+        <button class="btn ghost" id="af-cancel">Cancel</button>
       </div>
       <p class="hint" id="af-err"></p>
     </div>
@@ -2127,13 +2372,18 @@ pub fn settings_page(app: &jbl::App) -> String {
         )
     };
 
+    let pref = app.theme_pref();
     let theme_chips = format!(
-        r#"<button class="eng{ld}" data-cmd="theme" data-v="light">{isun} Light</button><button class="eng{dd}" data-cmd="theme" data-v="dark">{imoon} Dark</button>"#,
-        ld = if app.theme() != "dark" { " on" } else { "" },
-        dd = if app.theme() == "dark" { " on" } else { "" },
+        r#"<button class="eng{ld}" data-cmd="theme" data-v="light">{isun} Light</button><button class="eng{dd}" data-cmd="theme" data-v="dark">{imoon} Dark</button><button class="eng{sd}" data-cmd="theme" data-v="sync">{isync} {sync_label}</button>"#,
+        ld = if pref == "light" { " on" } else { "" },
+        dd = if pref == "dark" { " on" } else { "" },
+        sd = if pref == "sync" { " on" } else { "" },
         isun = icon("sun", 14),
         imoon = icon("moon", 14),
+        isync = icon("browser", 14),
+        sync_label = if cfg!(windows) { "Sync with Windows" } else { "Sync with system" },
     );
+    let os_now = if jbl::os_theme() == "dark" { "dark" } else { "light" };
 
     let extra = r#"
 .wrap { max-width:800px; margin:0 auto; padding:28px 20px 36px; }
@@ -2166,6 +2416,7 @@ pub fn settings_page(app: &jbl::App) -> String {
     <h3>Appearance</h3>
     <p class="hint">The look of this jar's own pages (start page, passwords, history…). Web pages keep their own colors.</p>
     <div class="engines">{theme_chips}</div>
+    <p class="hint"><b>{sync_label}</b> follows your computer: it is <b>{os_now}</b> right now, and it switches with the system theme. This is the default for a new jar.</p>
   </div>
 
   {net_card}
@@ -2210,6 +2461,8 @@ JarBrowser.bind(document);
         shell = shell_themed(app, "Settings", accent, &extra),
         chips = chips,
         theme_chips = theme_chips,
+        sync_label = if cfg!(windows) { "Sync with Windows" } else { "Sync with system" },
+        os_now = os_now,
         net_card = net_mode_card(app),
         never = never_html,
         name = esc(&app.name),
@@ -2414,11 +2667,11 @@ pub fn history_page(app: &jbl::App) -> String {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "?".into());
             rows.push_str(&format!(
-                r#"<button class="hrow" data-cmd="navigate" data-v="{u}" data-search="{t} {h}">
+                r#"<button class="hrow" data-cmd="navigate" data-v="{u}" data-search="{t} {h} {u}">
   <span class="glyph">{letter}</span>
   <span class="info">
     <span class="title">{t}</span>
-    <span class="meta">{h} · {when}</span>
+    <span class="meta">{h}</span>
   </span>
   <span class="gotime">{when}</span>
 </button>"#,
@@ -2438,7 +2691,6 @@ pub fn history_page(app: &jbl::App) -> String {
 .head h1 {{ font-size:21px; display:flex; align-items:center; gap:11px; }}
 .head h1 svg {{ color:var(--jb); }}
 html {{ scroll-behavior:smooth; }}
-body {{ scrollbar-width:thin; }}
 .day {{ display:flex; align-items:baseline; gap:9px; margin:22px 2px 8px; color:var(--sub);
   font-size:.72rem; font-weight:700; letter-spacing:.1em; text-transform:uppercase;
   position:sticky; top:0; padding:6px 0; z-index:2;
@@ -2540,8 +2792,9 @@ pub const USER_JS: &str = r##"
   // window.ipc is reachable from page JS, so a trusted keydown is not enough:
   // a site could post {cmd:'hotkey'} itself (and `p` toggles the tunnel, `w`
   // closes the tab). Rust hands this document a one-time pad that stays in
-  // this closure — never on window — and requires t = pad[(n-1)%64] ^ (n&0xff)
-  // with n rising per document id. See jbl::hotkey_token_ok.
+  // this closure — never on window — and requires
+  //     idx = (n - 1 + sidSum) % 64,  t = pad[idx] ^ (n & 0xff)
+  // with n rising by EXACTLY one per document id. See jbl::hotkey_token_ok.
   var HK_PAD = '__JB_HK_PAD__';
   var HK_N = 0;
   var HK_SID = (function () {
@@ -2551,16 +2804,33 @@ pub const USER_JS: &str = r##"
       return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
     } catch (e) { return String(Date.now()) + Math.random().toString(36).slice(2); }
   })();
+  var HK_SIDSUM = (function () {
+    var s = 0;
+    for (var i = 0; i < HK_SID.length; i++) s += HK_SID.charCodeAt(i);
+    return s % 64;
+  })();
   function hkProof() {
     HK_N++;
-    var b = parseInt(HK_PAD.substr(((HK_N - 1) % 64) * 2, 2), 16) ^ (HK_N & 0xff);
+    var idx = (HK_N - 1 + HK_SIDSUM) % 64;
+    var b = parseInt(HK_PAD.substr(idx * 2, 2), 16) ^ (HK_N & 0xff);
     return { n: HK_N, t: (b < 16 ? '0' : '') + b.toString(16), sid: HK_SID };
   }
 
   var ID = { name: 'JarBrowser', colorHex: '#FFB020', colorIdx: 0, profile: '', isLauncher: false, dark: false };
   var pastedFields = new WeakSet();
 
-  function send(o) { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} }
+  // Every message carries this document's privilege token when it has one.
+  // Rust only honours privileged commands (vault, settings, VPN, history,
+  // favorites…) from a document whose token matches the one it handed to the
+  // INTERNAL page it rendered — a web page never has one, so it cannot drive
+  // them even in the window between a click on "Passwords" and the moment
+  // WebView2 swaps the document.
+  function send(o) {
+    try {
+      if (window.__jarbPriv && !o.tok) o.tok = window.__jarbPriv;
+      window.ipc.postMessage(JSON.stringify(o));
+    } catch (e) {}
+  }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -2804,20 +3074,43 @@ pub const USER_JS: &str = r##"
     } catch (e) { el.value = v; }
   }
   var tries = 0;
-  function autofill(user, pass) {
+  // A "new password" form is not a login form: filling it with the OLD
+  // password silently broke change-password pages (and the toast claimed a
+  // login had been filled). Skip a field whose autocomplete says so, and a
+  // form that holds two password fields.
+  function isLoginField(pwd) {
     try {
-      var pwds = document.querySelectorAll('input[type=password]');
+      var ac = (pwd.getAttribute('autocomplete') || '').toLowerCase();
+      if (ac.indexOf('new-password') === 0 || ac === 'new') return false;
+      var scope = pwd.closest ? pwd.closest('form') : null;
+      if (scope && scope.querySelectorAll('input[type=password]').length > 1) return false;
+      var nm = ((pwd.name || '') + ' ' + (pwd.id || '') + ' ' + (pwd.placeholder || '')).toLowerCase();
+      if (/new|confirm|repeat|re-?enter|change/.test(nm)) return false;
+      return true;
+    } catch (e) { return true; }
+  }
+  // `tries` is PER CALL: a closure-level counter used to burn its budget on
+  // the first seven password-less navigations of an SPA and then never
+  // autofill again for the life of the document.
+  function autofill(user, pass, tries) {
+    try {
+      var all = document.querySelectorAll('input[type=password]');
+      var pwds = [];
+      for (var i = 0; i < all.length; i++) if (isLoginField(all[i])) pwds.push(all[i]);
       if (!pwds.length) {
-        if (++tries < 7) setTimeout(function () { autofill(user, pass); }, 550);
+        if ((tries | 0) < 7) setTimeout(function () { autofill(user, pass, (tries | 0) + 1); }, 550);
         return;
       }
-      for (var i = 0; i < pwds.length; i++) {
-        var pwd = pwds[i];
+      var filled = 0;
+      for (var j = 0; j < pwds.length; j++) {
+        var pwd = pwds[j];
         setVal(pwd, pass);
         var scope = pwd.closest ? (pwd.closest('form') || document) : document;
         var target = bestUserIn(scope);
         if (target && user) setVal(target, user);
+        filled++;
       }
+      if (!filled) return;
       toast('Filled in — hit Sign in and go', true);
       send({ cmd: 'pwdused', url: location.href });
     } catch (err) {}
@@ -2920,7 +3213,8 @@ pub const USER_JS: &str = r##"
       // used to permanently delete a saved config with zero warning (every
       // other destructive control in the app arms first)
       if ((cmd === 'delete' || cmd === 'pwddel' || cmd === 'clearcookies' || cmd === 'vpndelete'
-        || cmd === 'clearhistory' || cmd === 'clearsite' || cmd === 'delneversave')
+        || cmd === 'clearhistory' || cmd === 'clearsite' || cmd === 'delneversave'
+        || cmd === 'favremove')
         && !el.getAttribute('data-armed')) {
         e.preventDefault();
         el.setAttribute('data-armed', '1');
@@ -2952,7 +3246,7 @@ pub const USER_JS: &str = r##"
   // produces, so on a Persian/Arabic/Cyrillic keyboard Ctrl+H arrives as
   // "ه" and every shortcut silently died; `e.code` is the physical key and
   // never changes with the layout.
-  var HK_CODES = { KeyT: 't', KeyW: 'w', KeyJ: 'j', KeyH: 'h', KeyP: 'p', KeyR: 'r', KeyL: 'l' };
+  var HK_CODES = { KeyT: 't', KeyW: 'w', KeyJ: 'j', KeyH: 'h', KeyP: 'p', KeyR: 'r', KeyL: 'l', KeyD: 'd' };
   function hkKey(e) {
     var code = e.code || '';
     if (HK_CODES[code]) return HK_CODES[code];
@@ -2961,7 +3255,7 @@ pub const USER_JS: &str = r##"
     if (code === 'ArrowRight' || e.key === 'ArrowRight') return 'fwd';
     // no `code` (synthetic / exotic input): fall back to the character
     var k = (e.key || '').toLowerCase();
-    if (k.length === 1 && 'twjhprl'.indexOf(k) >= 0) return k;
+    if (k.length === 1 && 'twjhprld'.indexOf(k) >= 0) return k;
     return null;
   }
 
@@ -3005,11 +3299,24 @@ pub const USER_JS: &str = r##"
     setIdentity: function (o) { for (var k in o) ID[k] = o[k]; ensureCss(); },
     // physical key -> shortcut name (exposed for the UI matrix; it grants
     // nothing — a page can already read e.code itself)
-    hkKey: hkKey,
-    ID: ID
+    hkKey: hkKey
+    // NOTE: `ID` is deliberately NOT exported. It carries the jar's absolute
+    // profile path (OS username, home directory, install layout) and every
+    // website could read it from `window.JarBrowser.ID`.
   };
 })();
 "##;
+
+/// Embed the one-time privilege token of an INTERNAL page into its document.
+/// Rust compares it against the token of the tab that rendered the page and
+/// refuses privileged commands from any document that does not carry it (a
+/// web page never does — see `USER_JS::send`).
+pub fn with_priv_token(html: &str, token: &str) -> String {
+    let tok = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
+    let script = format!("<script>window.__jarbPriv={};</script>", tok);
+    // right after <body> so it runs before the page's own inline script
+    html.replacen("<body>", &format!("<body>{}", script), 1)
+}
 
 #[cfg(test)]
 mod section_tests {
@@ -3184,6 +3491,24 @@ mod dump_tests {
             browser_app.history_push(u, t);
         }
 
+        // seed two favorites so the start page + the favorites page are not
+        // empty in the dumps (written directly: `favorite_toggle` would REMOVE
+        // them on the second run of this test)
+        browser_app.favorites_save(&vec![
+            jbl::Favorite {
+                url: "https://github.com/Daronely/JarBrowser".into(),
+                title: "Daronely/JarBrowser".into(),
+                host: "github.com".into(),
+                added: jbl::now() - 3600,
+            },
+            jbl::Favorite {
+                url: "https://news.ycombinator.com/".into(),
+                title: "Hacker News".into(),
+                host: "news.ycombinator.com".into(),
+                added: jbl::now() - 86400,
+            },
+        ]);
+
         // seed a couple of VPN configs (installation-wide) so the pages
         // look realistic for screenshots
         {
@@ -3220,6 +3545,7 @@ mod dump_tests {
                 ),
             ),
             ("history", super::history_page(&browser_app)),
+            ("favorites", super::favorites_page(&browser_app)),
             // The launcher WITH its lazy sections injected through the exact
             // code path main.rs uses (scoped CSS + re-created scripts). The
             // standalone section dumps below cannot catch the class of bug
@@ -3251,11 +3577,19 @@ mod dump_tests {
                 a.set_theme("dark");
                 super::history_page(&a)
             }),
+            ("favorites_dark", {
+                let a = browser_app.clone();
+                a.set_theme("dark");
+                super::favorites_page(&a)
+            }),
         ];
         // the dark clones above WRITE theme=dark into the sandbox profile's
-        // config.json — restore light or the NEXT run of this test would
-        // render every "light" page dark (set_theme persists, reads are fresh)
-        browser_app.set_theme("light");
+        // config.json — restore the default (sync) or the NEXT run of this
+        // test would render every "light" page dark (set_theme persists,
+        // reads are fresh). JARB_OS_THEME pins the OS answer so the dumps do
+        // not depend on the machine they run on.
+        std::env::set_var("JARB_OS_THEME", "light");
+        browser_app.set_theme("sync");
         for (name, html) in pages {
             // embed USER_JS into the dumped page: in the real app it arrives
             // via wry's with_initialization_script (document-start); the

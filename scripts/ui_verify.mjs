@@ -123,6 +123,27 @@ const shot = async (p, name) => {
       const t = document.querySelector('.tab .t').getBoundingClientRect();
       return f.x < t.x;
     }));
+  // the favorites star + the loading animation
+  const anim = await p.evaluate(() => {
+    window.JarChrome.setTabs([{ title: 'Example', url: 'https://example.com/x', fav: true, loading: true }], 0);
+    const tab = document.querySelector('.tab');
+    const fav = document.getElementById('fav');
+    const bar = document.getElementById('jload');
+    const after = getComputedStyle(document.querySelector('.tab .fav'), '::after');
+    return {
+      star: fav.classList.contains('on'),
+      pressed: fav.getAttribute('aria-pressed'),
+      loading: tab.classList.contains('loading'),
+      busy: tab.getAttribute('aria-busy'),
+      bar: bar.classList.contains('on'),
+      spinnerBorder: after.borderTopStyle,
+      spinnerAnim: after.animationName,
+    };
+  });
+  check('chrome: the star marks a favorited tab', anim.star && anim.pressed === 'true', JSON.stringify(anim));
+  check('chrome: a loading tab spins its favicon slot', anim.loading && anim.busy === 'true' && anim.spinnerAnim === 'jbspin', JSON.stringify(anim));
+  check('chrome: the shimmer bar is on while loading', anim.bar, JSON.stringify(anim));
+  await p.evaluate(() => window.JarChrome.setTabs([{ title: 'Example', url: 'https://example.com/x' }], 0));
   // maximize state swaps the icon
   await p.evaluate(() => window.JarChrome.setWin(true));
   check('chrome: setWin(true) marks the restore state',
@@ -201,10 +222,14 @@ const shot = async (p, name) => {
   const { p, errors, ctx } = await open('settings.html');
   const chips = await p.evaluate(() =>
     Array.from(document.querySelectorAll('[data-cmd="theme"]')).map((b) => b.getAttribute('data-v')));
-  check('settings: theme chips (light + dark)', chips.includes('light') && chips.includes('dark'), JSON.stringify(chips));
+  check('settings: theme chips (light + dark + sync)',
+    chips.includes('light') && chips.includes('dark') && chips.includes('sync'), JSON.stringify(chips));
   await p.evaluate(() => document.querySelector('[data-cmd="theme"][data-v="dark"]').click());
   const m = (await msgs(p)).find((x) => x.cmd === 'theme');
   check('settings: the chip sends the wanted theme', m && m.v === 'dark', JSON.stringify(m));
+  // the jar's pages must not leak the profile path to websites
+  const leak = await p.evaluate(() => typeof window.JarBrowser.ID);
+  check('settings: JarBrowser.ID is not exposed', leak === 'undefined', leak);
   await shot(p, 'settings');
   check('settings: no console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
@@ -231,6 +256,21 @@ const shot = async (p, name) => {
   check('launcher: caption buttons exist', geo.wmin && geo.wmax && geo.wclose);
   check('launcher: the README logo is used', geo.hasLogo && geo.headerLogo && geo.logoSrc.startsWith('data:image/png'), JSON.stringify(geo));
   check('launcher: jars are listed', geo.cards > 0);
+  const accent = await p.evaluate(() => {
+    const card = document.querySelector('.card');
+    const halo = card.querySelector('.halo');
+    const glyph = card.querySelector('.glyph');
+    const hs = getComputedStyle(halo), gs = getComputedStyle(glyph);
+    return {
+      haloBg: hs.backgroundImage,
+      glyphBg: gs.backgroundImage,
+      glyphShadow: gs.boxShadow,
+    };
+  });
+  check('launcher: the card halo paints (accent radial gradient)',
+    accent.haloBg.includes('radial-gradient'), JSON.stringify(accent));
+  check('launcher: the jar glyph paints (accent gradient + glow)',
+    accent.glyphBg.includes('linear-gradient') && accent.glyphShadow !== 'none', JSON.stringify(accent));
   const glass = await p.evaluate(() => {
     const c = document.querySelector('.card');
     const nav = document.querySelector('nav.sections');
@@ -267,7 +307,34 @@ const shot = async (p, name) => {
 {
   const { p, errors, ctx } = await open('history.html');
   await shot(p, 'history');
+  // the row used to print its timestamp twice (sub-line AND right edge)
+  const row = await p.evaluate(() => {
+    const r = document.querySelector('.hrow');
+    if (!r) return null;
+    return { meta: r.querySelector('.meta').textContent, gotime: r.querySelector('.gotime').textContent,
+             search: r.getAttribute('data-search') };
+  });
+  check('history: the timestamp is printed once', row && !row.meta.includes('ago'), JSON.stringify(row));
+  check('history: the URL is searchable', row && row.search.includes('http'), JSON.stringify(row));
+  // app scrollbars
+  const sb = await p.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement, '::-webkit-scrollbar');
+    const thumb = getComputedStyle(document.documentElement, '::-webkit-scrollbar-thumb');
+    return { width: cs.width, radius: thumb.borderRadius, bg: thumb.backgroundColor };
+  });
+  check('history: the scrollbar is the app\'s own (12px, rounded thumb)',
+    sb.width === '12px' && parseFloat(sb.radius) > 0, JSON.stringify(sb));
   check('history: no console errors', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// ---------------------------------------------------------------- favorites
+{
+  const { p, errors, ctx } = await open('favorites.html');
+  const n = await p.evaluate(() => document.querySelectorAll('.frow').length);
+  check('favorites: rows render', n > 0, String(n));
+  await shot(p, 'favorites');
+  check('favorites: no console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
 

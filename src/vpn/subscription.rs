@@ -22,8 +22,11 @@ pub fn parse_subscription(body: &str) -> Vec<String> {
         None => trimmed.to_string(),
     };
     // a whole-body WireGuard conf (some panels serve exactly one): keep it
-    // as a single config, not per-line crumbs
-    if text.contains("[Interface]") && text.contains("PrivateKey") {
+    // as a single config, not per-line crumbs. Matched case-INsensitively,
+    // like the config sniffer: a panel serving "[interface]" / "privatekey"
+    // used to import "0 configs, 0 skipped" with no reason at all.
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("[interface]") && lower.contains("privatekey") {
         return vec![text.trim().to_string()];
     }
     text.lines()
@@ -138,5 +141,11 @@ vmess://eyJ2IjoiMiIsInBzIjoiRml2ZSIsImFkZCI6ImZpdmUuZXhhbXBsZS5jb20iLCJwb3J0Ijoi
         let lines2 = parse_subscription(&b64(wg));
         assert_eq!(lines2.len(), 1);
         assert!(lines2[0].contains("[Interface]"));
+        // a panel that lower-cases the section and key names: the body must
+        // still be kept whole (it used to import "0 configs, 0 skipped")
+        let lower = wg.to_ascii_lowercase();
+        let lines3 = parse_subscription(&lower);
+        assert_eq!(lines3.len(), 1);
+        assert!(lines3[0].contains("[interface]"));
     }
 }

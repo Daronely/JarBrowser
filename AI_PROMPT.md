@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.15.187 | **App scrollbars, a theme that follows the OS, favorites, a loading bar — and 55 fixes.** Every internal page draws its own `::-webkit-scrollbar` (no page may set `scrollbar-width`/`scrollbar-color` any more: Chromium drops the pseudo-elements when one is present). `Config.theme` is now `light` / `dark` / `sync` (default, empty = sync) and `App::theme()` resolves `sync` through `os_theme()` (Windows `AppsUseLightTheme`, Linux `GTK_THEME` → `gsettings color-scheme` → `gtk-theme`; `JARB_OS_THEME` overrides). Favorites: `favorites.json` per jar, toolbar star + `Ctrl+D`, start-page section, `favorites_page`. Loading: `UserEvent::TabLoad` from the page-load handler drives a tab spinner + a shimmer bar. **The two big security fixes:** privileged tab IPC now needs the one-time token `ui::with_priv_token` embeds in an internal document (the old "is tab.url empty?" gate was a race), and `host_of` cuts the authority before the userinfo (an `@` in the path no longer forges the host). Also: `list_instances` no longer writes the registry, jar names are sanitized + resolved by scanning, toasts survive a launcher reload, the WG pump no longer spins on a full send buffer, `Inbound` has a `Drop`, DNS/ws-upgrade/handshake reads are all bounded. See history.md for the numbered list. |
 | 4.11.132 | **Single instance + tray + an instant network switch.** A per-profile `instance.lock` (PID + liveness) turns "opened it twice" into one sentence instead of a WebView2 environment conflict; a dead PID never blocks startup. Closing the LAUNCHER hides it into the Windows system tray (left click shows, right click → Quit; `JARB_NO_TRAY=1` opts out; jars still close normally). All three network modes now run the same proxy and differ only in the route, so switching is instant — and `system` reads the OS proxy (Windows `Internet Settings`, Linux `*_proxy`) and chains through it (CONNECT/SOCKS5, bypass list, loopback, `<local>`); PAC is not evaluated, `JARB_NO_PROXY=1` is the escape hatch. `start_local_proxy` is `async` (main uses `vpn_rt.block_on`) and applies the mode once the listener exists. |
 | 4.10.127 | **Network setting with three modes** (`Settings.net_mode`, installation-wide, on both settings pages): `system` (no proxy of ours — the OS stack decides, so a system VPN / proxy / PAC is honoured; needs a restart to switch to/from because the endpoint is baked into every window), `direct` (our proxy dials out directly and the webviews ignore the OS proxy — the old behaviour) and `tunnel` (a config from the VPN panel routes this browser only). No-VPN ↔ Browser-VPN switches instantly (route flip inside the proxy); a tunnel can only come up in `tunnel` mode, auto-connect is skipped elsewhere, and switching to `direct` drops a live tunnel. `JARB_NO_PROXY=1` still forces `system` for one run. |
 | 4.9.127 | **"No internet / not responding" — the always-on local proxy was dead.** Its listeners were bound on a throwaway runtime and the accept loops ran on the VPN runtime, so `accept()` never became ready and every page hung (v4.9.119..v4.9.123). The binds now happen on the runtime that drives them, and `Inbound::self_test` (both front-ends, end to end, bounded at 5 s) gates the feature: if the proxy cannot move bytes, the app browses directly. Consequence: the v4.9.120 "WebKitGTK cancels loads with a proxy" diagnosis was wrong (its probes hit the dead listener) — Linux uses the proxy again and **VPN routing works on Linux**. |
@@ -79,11 +80,14 @@ instead of writing `.exe` by hand.
 src/lib.rs    — engine: App state, instances (create/rename/recolor/delete),
                 vault, cookies summary, config, unit tests.
 src/ui.rs     — ALL pages as HTML strings: launcher, chrome, newtab, vault,
-                settings, sitedata, history, USER_JS (IPC bridge, bind(),
-                toasts, autofill, savePrompt, suggest overlay) +
-                vpn_dump_page (test hook). shell()/shell_dark() share a
-                token set (--soft/--input-bg/--row-bg/...) so pages theme
-                for free; shell_themed(app,...) picks by app.theme().
+                settings, sitedata, history, favorites, USER_JS (IPC bridge,
+                bind(), toasts, autofill, savePrompt, suggest overlay,
+                with_priv_token) + vpn_dump_page (test hook).
+                shell()/shell_dark() share a token set
+                (--soft/--input-bg/--row-bg/--sb-thumb/...) so pages theme
+                for free; shell_themed(app,...) picks by app.theme() (which
+                resolves "sync" through jbl::os_theme()). SCROLLBAR_CSS is the
+                one place scrollbars are styled.
 src/vpn_page.rs — the BROWSER's minimal VPN quick panel (pick + connect
                 + stats only; management lives in the launcher).
 src/launcher_vpn.rs — the LAUNCHER's full VPN manager (add/delete configs,
@@ -176,7 +180,54 @@ because it does:
 - Cite the paper (DOI 10.5281/zenodo.24743692) where it adds flavor; it is
   the project's philosophical identity.
 
-## New invariants since v4.9.119
+## New invariants since v4.15.187
+
+- **A privileged tab command needs the document's token, not an empty URL.**
+  `render_internal` (and the tab-side `engine` re-render, and `new_tab` for
+  the start page) embed `window.__jarbPriv` with `ui::with_priv_token`;
+  `USER_JS::send` attaches it to every message and `tab_msg` compares it with
+  `Tab.priv_tok`. The old gate — "internal pages have an empty `tab.url`" —
+  was a race: `render_internal` clears the URL the moment a toolbar button is
+  clicked, while the previous (hostile) document is still draining its IPC
+  queue. Anything a web page must never drive has to stay behind this gate,
+  and every NEW internal render path must mint a fresh token.
+- **`pwdsave` / `pwdnever` need a pending save bubble.** `pwdcap` stores
+  `(host, password)` on the tab; both commands consume it and are refused
+  otherwise. A page can therefore no longer overwrite the vault entry for its
+  own site.
+- **Cut the authority BEFORE the userinfo.** `host_of` splits on `/ ? #`
+  first; an `@` in the path used to forge the host (vault autofill into an
+  attacker's document).
+- **`list_instances` must never write.** It runs on the UI thread twice a
+  second (focus + the shelf watcher). It reads the registry once and only
+  mints a color when a jar has no entry anywhere; `shelf_signature` hashes
+  ONLY family exes (the registry, its lock file and the atomic-write temp
+  files live in the same folder and used to change the fingerprint on every
+  read, so the launcher reloaded itself every 2 s and ate clicks).
+- **A jar's identity is its SANITIZED stem.** `list_instances` lists
+  `sanitize(stem)`, the profile is `profiles/<sanitized>`, the registry key
+  is the sanitized name — and delete / rename / recolor resolve the exe with
+  `resolve_jar_exe` (scan), because `exe_file(jars_dir, name)` misses a
+  hand-copied `My Jar.exe`.
+- **Anything the reloaded page must show goes INTO the document.** An eval
+  fired right after `load_html` lands on the OLD document. `reload_launcher`
+  takes `note: Option<(&str, bool)>` and embeds `window.__jarbToast`, exactly
+  like `__jarbFresh`.
+- **No `scrollbar-width` / `scrollbar-color` on a page that wants our
+  scrollbars** — Chromium drops `::-webkit-scrollbar` the moment one of them
+  is set. The shared block lives in `ui::SCROLLBAR_CSS` (both shells).
+- **A `VpnChanged` fires on every state change**, not just on the proxy flip:
+  a failed connect keeps the handle (state `error`), so `up` never changes and
+  the surfaces sat on "Connecting…" forever. `VpnUI.push` is authoritative
+  for the state label, the dot, the Disconnect button and the error line.
+- **Every read in a handshake is bounded** (SOCKS5 methods/address, the HTTP
+  front-end head, the upstream-proxy head, DNS, the WebSocket upgrade) and
+  the wireGuard pump treats `send_slice` returning `Ok(0)` as backpressure —
+  it used to loop on `off += 0` forever.
+- **`Inbound` stops on drop** (a failed self-test used to leak two listeners
+  and their ports), and a failed probe clears `VpnService.tunnel`.
+
+## New invariants since v4.11.132
 
 - **Every webview is built with the SAME proxy options.** WebView2 refuses a
   second environment for the same user-data folder with different browser
@@ -232,12 +283,16 @@ because it does:
   is instant and no webview is ever rebuilt. `Route::System` reads the OS
   proxy (`read_system_proxy`, cached 30 s) and chains through it; PAC is not
   evaluated — `JARB_NO_PROXY=1` leaves the webviews on the OS stack.
-- **The Network mode decides whether the local proxy exists at all.**
-  `system` starts no proxy (the webviews use the OS stack — that is how a
-  system VPN/proxy/PAC is honoured), `direct` and `tunnel` both run it and
-  differ only in the route. Because the endpoint is baked into every webview,
-  switching to/from `system` needs a restart; `direct` ↔ `tunnel` is a route
-  flip and must stay instant. A tunnel may only come up in `tunnel` mode.
+- **The Network mode decides which ROUTE the local proxy serves — not
+  whether it exists.** Since v4.11.132 every mode runs the same proxy:
+  `system` serves `Route::System` (chain through the OS proxy when there is
+  one, otherwise dial — which still follows the system routing table, so a
+  TUN-based system VPN is used), `direct` serves `Route::Direct` and
+  `tunnel` serves the tunnel. Switching is a route flip and is instant; a
+  tunnel may only come up in `tunnel` mode. `JARB_NO_PROXY=1` is the only way
+  to leave the webviews on the OS stack (no proxy of ours at all).
+  *(The v4.10.127 note that said `system` starts no proxy was removed with the
+  dead `NetMode::uses_local_proxy` in v4.15.187.)*
 - **When you verify a page load, bust the cache.** A cached render looks
   exactly like a working load — that is how the broken Linux proxy shipped.
   Use a unique query string (`?cb=$RANDOM`) and check the ORIGIN's access log,
@@ -607,12 +662,12 @@ GitHub must be confirmed, and the release + notes must be updated.** So:
 
 ```bash
 # deps: libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev pkg-config (Debian 12+)
-cargo test                            # 78 unit + 4 E2E green
+cargo test                            # 88 unit + 4 E2E green
 cargo clippy --all-targets            # 0 warnings (Linux AND windows-gnu)
 cargo build --release
 JARB_DUMP_PAGES=/tmp/pages cargo test --lib dump   # render every page for UI tests
-node scripts/ui_matrix.mjs /tmp/pages              # 92 checks, needs `npm i playwright`
-node scripts/ui_verify.mjs /tmp/pages              # 42 checks (window, favicons, hotkeys, theme)
+node scripts/ui_matrix.mjs /tmp/pages              # 120 checks, needs `npm i playwright`
+node scripts/ui_verify.mjs /tmp/pages              # 53 checks (window, favicons, hotkeys, theme, scrollbars, favorites)
 node scripts/screenshots.mjs /tmp/pages /tmp/raw   # then: python3 scripts/screenshots.py
 bash scripts/run_ui.sh Zephyr42 "" 10 /tmp/shot.png          # run the REAL window under Xvfb
 bash scripts/test_window_linux.sh                            # caption buttons, drag, edge resize
@@ -673,12 +728,55 @@ delete it before Windows builds (`rm -rf target/debug`) when `df -h /` shows
 - Auto-connect last config at startup (persist "last connected name").
 - Profiles per jar already exist (vpn.json under each profile dir) — surface
   this in the launcher UI ("this jar has a VPN configured").
-- Bookmark manager + reading list.
+- Reading list (favorites shipped in v4.15.187; a manager with folders /
+  drag-reorder is still open).
 - Per-jar favicon cache on the newtab grid.
 - Light-theme chrome / accent-tinted chrome (dark mode per jar shipped in
   3.10.0; the browser chrome strip itself is always dark today).
 - History page: date-range jump, per-day collapse, "most visited" view
   (per-jar history + Ctrl+H + toolbar clock shipped in 3.10.0).
+
+## Hand-off notes from the v4.15.187 session (read this first)
+
+**Owner request:** custom scrollbars instead of the Windows default, the theme
+synced with Windows by default plus a "sync with Windows" option, a favorites
+section, a loading animation while a site loads, a whole-code bug hunt, and a
+README that stops reading like AI slop.
+
+1. **Scrollbars** — `ui::SCROLLBAR_CSS` is injected by both shells. The rule
+   that makes it render: no page may set `scrollbar-width` / `scrollbar-color`
+   (three declarations were removed: the Edit panel body, the history body and
+   the VPN dock strip). The tab strip keeps `scrollbar-width:none` on purpose.
+2. **Theme sync** — `App::theme_pref()` is the raw choice (`light` / `dark` /
+   `sync`, empty = sync) and `App::theme()` is what a page renders with.
+   `os_theme()` caches for 3 s; `JARB_OS_THEME=dark|light` overrides it (the
+   unit test and the dump test rely on that). Anything that persisted a theme
+   must restore it (the dump test restores `sync`).
+3. **Favorites** — `favorites.json` per jar, capped at 500, newest first.
+   `favtoggle` / `favremove` / `favorites` are internal-only (token-gated);
+   the star state rides in the `sync_tabs` payload (`fav` per tab) so the
+   strip's "skip identical payloads" guard still works.
+4. **Loading** — `UserEvent::TabLoad(hwnd, bool)` comes from
+   `with_on_page_load_handler` (Started / Finished) and from `navigate`
+   (optimistic). `Tab.loading` is in the same payload; the chrome strip paints
+   a spinner in the favicon slot and a shimmer bar under the toolbar.
+5. **The bug hunt** ran as three independent audits (main/lib/platform, UI,
+   VPN engine) plus a full read of the tree; every claim was verified in the
+   code before it was fixed. The two that mattered: the privileged-IPC race
+   and `host_of`'s forged host. Both are now invariants (see above).
+6. **README** was rewritten in all four languages: no emoji bullets, no
+   inflated adjectives, the merged bullet and the stale Russian `.deb`
+   filename fixed, the counts refreshed, and the tour screenshots regenerated
+   (`docs/brands/`, including the new `shot-favorites.png`).
+
+**What the next AI should look at first:**
+
+- The ideas backlog is still valid (VMess dialing, REALITY, ss://, UDP/QUIC,
+  WireGuard DNS in-tunnel, per-tab VPN, kill-switch, split tunneling,
+  light-theme chrome, reading list).
+- History / site stats are still written on the UI thread per navigation.
+- The local inbound is still unauthenticated on predictable loopback ports;
+  a per-process token in the webview proxy URL would close that.
 
 ## Hand-off notes from the v4.9.119 session (read this third)
 

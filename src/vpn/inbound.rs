@@ -291,6 +291,16 @@ async fn self_test_inner(port: u16, http_port: u16) -> Result<(), String> {
     }
 }
 
+impl Drop for Inbound {
+    /// A dropped listener must release its ports: the accept loops hold the
+    /// `TcpListener`s and only exit when `shutdown` is set, so without this
+    /// every abandoned `Inbound` (a failed self-test, a test scope) leaked a
+    /// ghost proxy on loopback for the life of the process.
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+    }
+}
+
 /// One client connection: negotiate SOCKS5, then splice client <-> outbound.
 /// A client that opens the SOCKS5 connection and then says nothing must not
 /// park a task + socket forever.
@@ -559,7 +569,13 @@ async fn chain_through(up: &UpstreamProxy, target: &Target) -> Result<VpnStream,
             s.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
             let mut head = Vec::with_capacity(256);
             let mut b = [0u8; 1];
+            // one deadline for the WHOLE head (a slow-loris upstream must not
+            // hold the connection for days)
+            let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
             loop {
+                if tokio::time::Instant::now() > deadline {
+                    return Err("upstream proxy head too slow".into());
+                }
                 let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, s.read(&mut b))
                     .await
                     .map_err(|_| "upstream proxy head timeout".to_string())?
@@ -703,7 +719,11 @@ async fn serve(mut client: TcpStream, route: Route) -> io::Result<()> {
     }
     let nmethods = b1[1] as usize;
     let mut methods = vec![0u8; nmethods];
-    client.read_exact(&mut methods).await?;
+    // every read of the handshake is bounded: a client that sends the 2-byte
+    // greeting and then nothing must not park a task + socket forever
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, client.read_exact(&mut methods))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 methods timeout"))??;
     if !methods.contains(&0) {
         // we don't do auth on the local hop
         client.write_all(&[5, 0xFF]).await?;
@@ -724,9 +744,13 @@ async fn serve(mut client: TcpStream, route: Route) -> io::Result<()> {
     let target = match h[3] {
         1 => {
             let mut a = [0u8; 4];
-            client.read_exact(&mut a).await?;
             let mut p = [0u8; 2];
-            client.read_exact(&mut p).await?;
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                client.read_exact(&mut a).await?;
+                client.read_exact(&mut p).await
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 address timeout"))??;
             Target {
                 host: format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3]),
                 port: u16::from_be_bytes(p),
@@ -734,11 +758,16 @@ async fn serve(mut client: TcpStream, route: Route) -> io::Result<()> {
         }
         3 => {
             let mut l = [0u8; 1];
-            client.read_exact(&mut l).await?;
-            let mut name = vec![0u8; l[0] as usize];
-            client.read_exact(&mut name).await?;
             let mut p = [0u8; 2];
-            client.read_exact(&mut p).await?;
+            let mut name = Vec::new();
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                client.read_exact(&mut l).await?;
+                name = vec![0u8; l[0] as usize];
+                client.read_exact(&mut name).await?;
+                client.read_exact(&mut p).await
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 name timeout"))??;
             Target {
                 host: String::from_utf8_lossy(&name).into_owned(),
                 port: u16::from_be_bytes(p),
@@ -746,9 +775,13 @@ async fn serve(mut client: TcpStream, route: Route) -> io::Result<()> {
         }
         4 => {
             let mut a = [0u8; 16];
-            client.read_exact(&mut a).await?;
             let mut p = [0u8; 2];
-            client.read_exact(&mut p).await?;
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                client.read_exact(&mut a).await?;
+                client.read_exact(&mut p).await
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "socks5 v6 timeout"))??;
             Target {
                 host: std::net::Ipv6Addr::from(a).to_string(),
                 port: u16::from_be_bytes(p),
@@ -799,11 +832,13 @@ fn split_host_port(s: &str, default_port: u16) -> Result<Target, String> {
 }
 
 /// Absolute-URI request target (`http://host[:port]/path`) -> (Target, path).
+/// An `https://` absolute URI is REFUSED: forwarding it would send the
+/// request (and any credentials in it) in cleartext to port 80 while the
+/// client believes it is encrypted. https must go through `CONNECT`.
 fn parse_abs_uri(uri: &str) -> Result<(Target, String), String> {
     let rest = uri
         .strip_prefix("http://")
-        .or_else(|| uri.strip_prefix("https://"))
-        .ok_or_else(|| format!("unsupported request target \"{}\"", uri))?;
+        .ok_or_else(|| format!("unsupported request target \"{}\" (https needs CONNECT)", uri))?;
     let cut = rest.find('/').unwrap_or(rest.len());
     let (hostport, path) = rest.split_at(cut);
     let target = split_host_port(hostport, 80)?;
@@ -816,9 +851,16 @@ fn parse_abs_uri(uri: &str) -> Result<(Target, String), String> {
 async fn serve_http(mut client: TcpStream, route: Route) -> io::Result<()> {
     let _ = client.set_nodelay(true);
     // ---- read the request head ----
+    // The per-read timeout alone is not a bound: a slow-loris client that
+    // sends one byte every 14 s kept a task + socket alive for days. The
+    // whole head must arrive inside ONE deadline.
+    let head_deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
     let mut head: Vec<u8> = Vec::with_capacity(1024);
     let mut b = [0u8; 1];
     loop {
+        if tokio::time::Instant::now() > head_deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "http proxy: head too slow"));
+        }
         let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.read(&mut b))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "http proxy head timeout"))??;
@@ -1010,6 +1052,17 @@ impl tokio::io::AsyncWrite for CountingOutbound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn https_absolute_uri_is_refused() {
+        // forwarding an `https://` absolute URI would send the request (and
+        // any credentials in it) in cleartext to port 80
+        assert!(parse_abs_uri("https://example.com/x").is_err());
+        let (t, path) = parse_abs_uri("http://example.com:8080/x?y=1").unwrap();
+        assert_eq!(t.host, "example.com");
+        assert_eq!(t.port, 8080);
+        assert_eq!(path, "/x?y=1");
+    }
 
     /// The OS proxy string parser + bypass rules (Windows' `ProxyServer` /
     /// `ProxyBypass` and the `*_proxy` env vars on Linux).

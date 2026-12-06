@@ -6,6 +6,172 @@
 
 ---
 
+## v4.15.187 — scrollbars that belong to the app, a theme that follows Windows, favorites, and a loading bar
+
+Four owner requests plus a bug hunt (55 fixes, numbered below).
+
+### 🆕 What you asked for
+
+1. **The scrollbars are ours now.** Every internal page (launcher, start page,
+   passwords, history, favorites, settings, VPN) draws its own thin rounded
+   thumb instead of the Windows default. Two rules made it work: no page may
+   set `scrollbar-width` / `scrollbar-color` any more (Chromium drops
+   `::-webkit-scrollbar` the moment one of them is present — that is why the
+   tab strip grew a real bar under the "+" button in v4.9.123), and the thumb
+   floats with padding inside a transparent track.
+2. **The theme follows your computer out of the box.** A new jar starts in
+   *sync* mode: dark when Windows is dark, light when it is light
+   (`AppsUseLightTheme` in the per-user `Themes\Personalize` key; on Linux
+   `GTK_THEME`, then `gsettings color-scheme`, then the GTK theme name). It is
+   read at most every few seconds, so a theme switch shows up on the next
+   page — no restart.
+3. **A "Sync with Windows" option.** Settings → Appearance now has three
+   chips: *Light*, *Dark* and *Sync with Windows*. The hint under them says
+   which theme the system is on right now.
+4. **Favorites.** The toolbar star (or `Ctrl+D`) stars the page in the active
+   tab; starred pages appear on the start page with a *See all* link, and the
+   Favorites page lists them with search and a two-step remove. Each jar keeps
+   its own `favorites.json`.
+5. **A loading animation.** A tab that is navigating spins in its favicon
+   slot and a shimmer bar runs under the toolbar, driven by the webview's real
+   Started / Finished load events (not a guess).
+
+### 🔐 Security
+
+6. **`host_of` cut the userinfo before the authority**, so a redirect to
+   `https://evil.tld/x@victim.com` was keyed as `victim.com`: the vault
+   autofilled the victim's login into the attacker's document, and history /
+   site stats were filed under the wrong site.
+7. **Privileged tab IPC was gated on "is the tab URL empty?"** — and
+   `render_internal` clears that the instant you click Passwords / History /
+   Settings, while the hostile document is still running and draining its
+   queue. Every internal render now embeds a one-time 128-bit token that
+   privileged messages must carry; a web page never sees one.
+8. **A page could overwrite the vault entry for its own host** by posting
+   `pwdsave` / `pwdnever` itself. Both now require the save bubble Rust
+   actually offered (same host, same password).
+9. **The hotkey proof could be forged from one observed `(n, t)` pair.** `n`
+   must now rise by exactly one per document and the pad index is bound to
+   the document id.
+10. **`window.JarBrowser.ID` handed every website the jar's absolute profile
+    path** (OS username, home directory, install layout).
+11. **A percent-decoded CR/LF in a subscription's `path=` / `host=`** injected
+    headers into the WebSocket upgrade.
+12. **A redirect `Location` with a CR/LF** injected headers into the
+    subscription / suggestion fetch.
+13. **An `https://` absolute-URI request to the local HTTP front-end** was
+    forwarded in cleartext to port 80.
+
+### 🫙 Launcher and jars
+
+14. **`list_instances` rewrote `instances.json` on every read** (lock + atomic
+    write), and the shelf fingerprint hashed that file's mtime — so the
+    launcher reloaded itself every two seconds and ate clicks. Reads no
+    longer write, and the fingerprint only hashes family exes.
+15. **A hand-copied jar (`My Jar.exe`) was listed under its raw stem** while
+    it reads `profiles/My_Jar`: its badges showed 0 and Delete removed the
+    wrong folder. Names are sanitized and the exe is resolved by scanning.
+16. **`delete` / `rename` / `setcolor` accepted any IPC string as a jar name**;
+    path-like names are refused.
+17. **`www.` was stripped repeatedly** (`www.www.a.com` → `a.com`,
+    `www.com` → `com`).
+18. **Toasts fired right after a launcher reload were lost** — every rename,
+    recolor and delete confirmation, and every error. They now ride inside the
+    reloaded document.
+19. **The resize gutter and the caption state survived an OS restore**
+    (Win+Down, a tiling WM).
+20. **"Restore" after an OS maximize re-applied the maximized geometry.**
+21. **`CREATING` was only cleared on the success path**, so one panic killed
+    "New jar" for the session.
+22. **"Copy path" toasted success even when the clipboard write never
+    happened.**
+
+### 🎨 UI
+
+23. **`VARC5` / `VARC8` were never substituted**: every jar card's accent
+    halo, the glyph gradient and the launch glow were dropped by the CSS
+    parser.
+24. **The launcher VPN / Settings primary buttons hard-coded `#131318` on the
+    accent** — about 2.6:1 contrast on the darker palette entries.
+25. **`closeSug()` left the suggestion debounce timer running**, so Escape or
+    Enter inside 160 ms re-opened the dropdown over the page you navigated to.
+26. **History rows printed the timestamp twice.**
+27. **History search could not match a URL** (the omnibox could).
+28. **The jar name was HTML-escaped twice** in the start page and VPN titles.
+29. **The vault's Add / Cancel buttons carried `data-cmd` attributes** no
+    handler answers.
+30. **Autofill's retry budget was a closure variable**: after seven
+    password-less navigations an SPA never autofilled again.
+31. **Autofill filled "new password" fields with the old password.**
+32. **The Edit panel stayed in the tab order while closed** (an invisible
+    "Delete this browser…" was reachable) and had no focus trap.
+33. **The chrome strip's hotkey handler had no `isTrusted` / text-field
+    guard.**
+34. **`copytext` was missing from the tab IPC whitelist.**
+35. **`favremove` was not two-step armed.**
+
+### 🛰 VPN engine
+
+36. **WireGuard's pump spun at 100% CPU (and leaked its thread)** when
+    smoltcp's send buffer was full — `send_slice` returns `Ok(0)`.
+37. **The pump closed the TCP socket on FIN before the queued browser bytes
+    were flushed.**
+38. **The tunnel→browser queue was unbounded**: a stalled tab grew it to
+    hundreds of MB.
+39. **A failed proxy self-test leaked both listeners and their ports** for
+    the life of the process (`Inbound` had no `Drop`).
+40. **A failed probe left the dead tunnel installed**, so the next
+    network-mode change routed traffic into it.
+41. **`vpn.json` was only `0600` when created**; an existing file kept its
+    mode.
+42. **A failed connect left the dock and the launcher section on
+    "Connecting…" forever** — the error text was unreachable.
+43. **`vpnsub` fetched the subscription in a jar tab and then dropped the
+    result.**
+44. **SOCKS5 handshake reads (methods, address, port) had no timeout.**
+45. **The HTTP front-end and the upstream-proxy chain** read the head
+    byte-by-byte with a per-read timeout only (slow-loris).
+46. **SOCKS5 credentials longer than 255 bytes were truncated with `as u8`**,
+    desyncing the auth frame.
+47. **A SOCKS5 upstream that selects user/pass** was answered with empty
+    credentials.
+48. **DNS lookups ran outside every timeout.**
+49. **The WebSocket upgrade had no timeout.**
+50. **`poll_shutdown` could truncate the close frame** and shut the TCP write
+    half down mid-frame; a queued pong could be stranded forever.
+51. **`PersistentKeepalive = 0` was silently turned into 25.**
+52. **A subscription serving a lower-cased WireGuard conf** imported
+    "0 configs, 0 skipped".
+53. **Port `:0` configs parsed cleanly** and could never connect.
+54. **`NetMode::uses_local_proxy` was dead code** whose test asserted
+    behaviour the app does not have.
+
+### 🧱 Platform and build
+
+55. **The WebView2 loader's retry path wrote the DLL in place** — two jars
+    starting at once could map a half-written DLL.
+56. **`workflow_dispatch` could never pass the tag/version guard.**
+57. **`Cargo.toml` did not enable `Win32_System_Registry`** for code that
+    already used it.
+58. **`QUIT_REQUESTED` could never be observed.**
+59. **The dump test's favorites seed toggled them off on the second run.**
+60. **`rename_and_recolor_pipeline` ran against the real data root** (or
+    whatever `JARBROWSER_HOME` the previous test leaked).
+
+*(The patch counter is 55 because items 1–5 are the features.
+`4.11.132` + 4 features + 55 fixes = `4.15.187`.)*
+
+### 🧪 Quality
+
+- **88 unit + 4 E2E green** (new: theme sync, favorites, `host_of` forgery,
+  sanitized jar names, hotkey succession, port 0 / ws-injection parsing,
+  `https://` absolute-URI refusal, lower-cased WireGuard sub), clippy 0
+  warnings on Linux *and* for the Windows target, **120-check UI matrix +
+  53-check verify suite** green.
+- Screenshots in `docs/brands/` regenerated from the current pages.
+
+---
+
 ## v4.11.132 — one launcher, a tray, and a network switch that actually switches
 
 Three owner requests plus a bug hunt.

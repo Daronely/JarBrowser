@@ -37,11 +37,17 @@ pub(crate) async fn resolve(host: &str, port: u16) -> Result<std::net::SocketAdd
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return Ok(std::net::SocketAddr::new(ip, port));
     }
-    let mut it = tokio::net::lookup_host((host, port))
+    // a blackholed resolver must not park the task (and the tab waiting on it)
+    // forever: every caller used to await this outside its timeout
+    let mut it = tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
         .await
+        .map_err(|_| format!("resolve {}: timed out", host))?
         .map_err(|e| format!("resolve {}: {}", host, e))?;
     it.next().ok_or_else(|| format!("no address for {}", host))
 }
+
+/// Budget for one DNS lookup.
+const DNS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// SOCKS5/VLESS/Trojan address fields carry a one-byte length: a host longer
 /// than 255 bytes used to be silently truncated (`as u8`), desyncing the
@@ -93,6 +99,15 @@ async fn dial_socks5(cfg: &Config, target: &Target) -> Result<VpnStream, DialErr
         return Err("not a SOCKS5 proxy".into());
     }
     if r[1] == 2 {
+        // RFC 1929 user/pass: each field carries a ONE-BYTE length, so a
+        // longer credential used to be truncated with `as u8` and desynced
+        // the whole auth frame (an opaque "proxy auth failed")
+        if cfg.user.len() > 255 || cfg.password.len() > 255 {
+            return Err("socks5 credentials are too long (255 bytes each)".into());
+        }
+        if !has_auth {
+            return Err("proxy wants user/pass but the config has no credentials".into());
+        }
         let mut auth = Vec::with_capacity(3 + cfg.user.len() + cfg.password.len());
         auth.push(1);
         auth.push(cfg.user.len() as u8);
@@ -169,7 +184,12 @@ async fn carrier(cfg: &Config) -> Result<Box<dyn Stream>, DialError> {
         None => Box::new(tcp_connect(cfg).await?),
     };
     if let Transport::Ws { path, host } = &cfg.transport {
-        let ws = crate::vpn::ws::upgrade(s, path, host).await?;
+        // the upgrade has no timeout of its own: a server (or CDN) that
+        // accepts TCP+TLS and never answers the GET parked the task, both
+        // sockets and the browser request forever
+        let ws = tokio::time::timeout(HANDSHAKE_TIMEOUT, crate::vpn::ws::upgrade(s, path, host))
+            .await
+            .map_err(|_| "ws upgrade timed out".to_string())??;
         return Ok(Box::new(ws));
     }
     Ok(s)

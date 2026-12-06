@@ -121,6 +121,10 @@ pub struct WgStream {
 /// Cap for the browser->tunnel queue. `poll_write` used to accept every byte
 /// into an unbounded VecDeque, so a slow peer grew it without limit.
 const UP_CAP: usize = 256 * 1024;
+/// Cap for the tunnel->browser queue. The pump drains smoltcp's receive
+/// buffer on every iteration whether or not the browser is reading, so a
+/// stalled tab used to grow `down` until the machine ran out of memory.
+const DOWN_CAP: usize = 512 * 1024;
 
 struct Shared {
     /// browser -> pump (plaintext app bytes)
@@ -152,6 +156,9 @@ impl Shared {
     }
     fn up_queued(&self) -> usize {
         self.up.lock().unwrap().iter().map(|v| v.len()).sum()
+    }
+    fn down_queued(&self) -> usize {
+        self.down.lock().unwrap().iter().map(|v| v.len()).sum()
     }
 }
 
@@ -339,7 +346,9 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
         static_private,
         peer_static_public,
         wg.preshared_key,
-        Some(wg.keepalive),
+        // 0 = "PersistentKeepalive = 0" in the conf: disabled. Passing
+        // Some(0) to boringtun would ask for a keepalive every 0 seconds.
+        if wg.keepalive == 0 { None } else { Some(wg.keepalive) },
         0,
         None,
     );
@@ -418,8 +427,13 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
             break 'outer;
         }
         if shared.write_closed.load(Ordering::Relaxed) {
+            // FIN — but only once the bytes the browser already handed us are
+            // on the wire. Closing first moved the socket to FinWait1
+            // (may_send() == false), so every queued frame was dropped and
+            // the pump spun on it forever: the request never reached the
+            // server.
             let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
-            if s.is_active() {
+            if s.is_active() && shared.up.lock().unwrap().is_empty() {
                 s.close();
             }
         }
@@ -432,7 +446,7 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
         let now = last_now;
 
         // 1. app bytes (from async writes) -> smoltcp socket send buffer
-        loop {
+        'drain: loop {
             let frame = shared.up.lock().unwrap().pop_front();
             let Some(frame) = frame else { break };
             // drop everything if already closed
@@ -443,13 +457,17 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
             let mut off = 0;
             while off < frame.len() {
                 match s.send_slice(&frame[off..]) {
-                    Ok(n) => off += n,
-                    Err(_) => {
-                        // buffer full or not yet open: requeue the rest, retry next loop
+                    // Ok(0) means "the send buffer is full" (send_slice
+                    // returns the number of bytes it took). The old loop did
+                    // `off += 0` forever: a 100% CPU spin that also never
+                    // reached the shutdown check, so the thread leaked.
+                    Ok(0) | Err(_) => {
+                        // requeue the rest, retry on the next iteration
                         let rest = frame[off..].to_vec();
                         shared.up.lock().unwrap().push_front(rest);
-                        break;
+                        break 'drain;
                     }
+                    Ok(n) => off += n,
                 }
             }
         }
@@ -465,7 +483,10 @@ fn run_pump(q: Arc<DeviceQueue>, wg: WgConf, target: Target, shared: Arc<Shared>
         // 3. socket -> browser (received data)
         {
             let s = sockets.get_mut::<smoltcp::socket::tcp::Socket>(handle);
-            if s.can_recv() {
+            // backpressure: while the browser is not reading, stop draining
+            // smoltcp's receive buffer (it keeps ACKing, so an uncapped queue
+            // grew to hundreds of MB on a stalled tab)
+            if s.can_recv() && shared.down_queued() < DOWN_CAP {
                 let mut chunk = vec![0u8; 8192];
                 let n = s.recv_slice(&mut chunk).unwrap_or(0);
                 if n > 0 {

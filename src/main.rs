@@ -107,6 +107,17 @@ struct Tab {
     wv: WebView,
     url: String,
     title: String,
+    /// a navigation is in flight (the chrome strip shows a spinner + bar)
+    loading: bool,
+    /// the one-time privilege token of the INTERNAL document currently in
+    /// this tab ("" while a web page is). Privileged IPC must carry it — see
+    /// `ui::with_priv_token` and the gate in `tab_msg`.
+    priv_tok: String,
+    /// the save-password bubble Rust offered on this tab: (host, password).
+    /// `pwdsave` / `pwdnever` are only honoured while it is pending and only
+    /// for that host + password, so a page cannot write (or overwrite) the
+    /// vault entry of its own site on its own.
+    pending_pwd: Option<(String, String)>,
 }
 
 /// A window: launcher (single webview, is_launcher=true) or browser
@@ -120,6 +131,9 @@ struct Win {
     last_size: (f64, f64),
     scale: f64,
     is_launcher: bool,
+    /// this window's own identity (theme, favorites, vault…) — the chrome
+    /// strip needs it to paint per-tab state (the favorites star).
+    app: jbl::App,
     /// deferred new-tab request (needs the shared WebContext)
     pending_tab: Option<Option<String>>,
     /// browser only: the VPN panel docked at the bottom (None = closed)
@@ -137,8 +151,16 @@ struct Win {
     /// our own maximize state (Windows maximizes to the monitor work area
     /// itself; the OS maximize would cover the taskbar on a frameless window)
     maximized: bool,
+    /// true while the OS (not our caption button) maximized the window — the
+    /// only case where `is_maximized()` going false means "the user restored
+    /// it", so our own state has to follow
+    os_max: bool,
     /// outer position + inner size to restore when un-maximizing
     restore: Option<(i32, i32, u32, u32)>,
+    /// last outer position while NOT maximized (what an OS maximize should
+    /// restore to; reading it from the maximized window stored the maximized
+    /// geometry, so "restore" never went back)
+    last_pos: Option<(i32, i32)>,
 }
 
 impl Win {
@@ -173,6 +195,8 @@ impl Win {
 
     /// tab list push + VPN bolt state sync (chrome shows dock open/closed)
     fn sync_tabs(&mut self) {
+        // one read of favorites.json per push, not one per tab
+        let favs = self.app.favorites();
         let tabs: Vec<serde_json::Value> = self
             .tabs
             .iter()
@@ -180,6 +204,11 @@ impl Win {
                 serde_json::json!({
                     "title": if t.title.is_empty() { "New Tab".into() } else { t.title.clone() },
                     "url": t.url,
+                    "loading": t.loading,
+                    // only the active tab's star state is painted, but every
+                    // row carries it so the payload stays a pure function of
+                    // the tab list (the strip's "skip identical" guard)
+                    "fav": !t.url.is_empty() && favs.iter().any(|f| f.url == t.url),
                 })
             })
             .collect();
@@ -284,6 +313,10 @@ impl Win {
                 move |ev: PageLoadEvent, url: String| {
                     let hwnd = s_load.load(Ordering::SeqCst);
                     let finished = matches!(ev, PageLoadEvent::Finished);
+                    // the loading animation (tab spinner + shimmer bar) is
+                    // driven from here: Started/Finished are the only honest
+                    // signal that a navigation is in flight
+                    let _ = proxy.send_event(UserEvent::TabLoad(hwnd, !finished));
                     let _ = proxy.send_event(UserEvent::TabMeta(
                         hwnd,
                         String::new(),
@@ -342,9 +375,12 @@ impl Win {
             Some(_) => String::new(),
             None => "New Tab".to_string(),
         };
+        // an internal page (the start page) gets its own privilege token; a
+        // web page gets none, so it can never drive a privileged command
+        let priv_tok = if url.is_some() { String::new() } else { new_priv_token() };
         let b = match url {
             Some(u) => b.with_url(&u),
-            None => b.with_html(ui::newtab_page(app)),
+            None => b.with_html(ui::with_priv_token(&ui::newtab_page(app), &priv_tok)),
         };
 
         let wv = match b.build_as_child(&self.window) {
@@ -366,7 +402,17 @@ impl Win {
         };
         let hwnd: u64 = wv.id().parse().unwrap_or(0);
         slot.store(hwnd, Ordering::SeqCst);
-        self.tabs.push(Tab { wv, url: tab_url, title });
+        // a tab opened on a URL is navigating right now; the start page is
+        // local and its load events flip this back within a frame
+        let loading = !tab_url.is_empty();
+        self.tabs.push(Tab {
+            wv,
+            url: tab_url,
+            title,
+            loading,
+            priv_tok,
+            pending_pwd: None,
+        });
         self.active = self.tabs.len() - 1;
         self.show_active();
     }
@@ -440,9 +486,16 @@ impl Win {
     /// load an internal page into the active tab (used by chrome buttons)
     fn render_internal(&mut self, app: &jbl::App, html: String, title: &str) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            let _ = tab.wv.load_html(&html);
+            // a FRESH privilege token per render: the previous document (which
+            // may have been a hostile web page still draining its IPC queue)
+            // cannot use it, and the new page gets it embedded in its HTML.
+            let tok = new_priv_token();
+            let _ = tab.wv.load_html(&ui::with_priv_token(&html, &tok));
+            tab.priv_tok = tok;
             tab.title = title.to_string();
             tab.url = String::new();
+            tab.loading = true;
+            tab.pending_pwd = None;
             eval(
                 &tab.wv,
                 &format!(
@@ -504,6 +557,9 @@ enum UserEvent {
     /// window id keeps multi-window docks from steering the wrong window
     DockMsg(WindowId, String),
     TabMeta(u64, String, String),
+    /// a tab started / finished loading (hwnd, loading) — drives the spinner
+    /// in the tab and the shimmer bar under the strip
+    TabLoad(u64, bool),
     /// launch a browser exe by name (from the launcher UI)
     Launch(String),
     /// a page requested a popup / new window -> new tab in the OWNING window
@@ -555,9 +611,6 @@ thread_local! {
 
 /// Set once the tray icon exists: closing the launcher then hides it.
 static TRAY_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Set by the tray's Quit item (and by `JARB_NO_TRAY` semantics): the next
-/// close is a real close.
-static QUIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn current_proxy() -> EventLoopProxy<UserEvent> {
     PROXY.with(|p| p.borrow().clone().unwrap())
@@ -617,6 +670,16 @@ fn init_proxy(p: &EventLoopProxy<UserEvent>) {
 
 fn jstr(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// A fresh 128-bit privilege token for one internal document. It is embedded
+/// in that page's HTML (`ui::with_priv_token`) and must accompany every
+/// privileged IPC message from it — a web page never sees one.
+fn new_priv_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut b);
+    b.iter().map(|x| format!("{:02x}", x)).collect()
 }
 
 fn eval(wv: &WebView, js: &str) {
@@ -769,6 +832,12 @@ fn main() {
             .name("jarb-vpn-poll".into())
             .spawn(move || {
                 let mut last_proxy_up = false;
+                // the UI surfaces must re-render on EVERY state change, not just
+                // on the proxy flip: a failed connect leaves the handle in
+                // place with state "error", so `up` never changes and the
+                // dock / launcher section sat on "Connecting…" forever with
+                // the error text unreachable
+                let mut last_state = String::new();
                 let mut last_shelf: u64 = jbl::shelf_signature(&app2);
                 let mut last_badges: Vec<(String, usize, usize)> = Vec::new();
                 let mut shelf_ticker = 0u32;
@@ -781,8 +850,19 @@ fn main() {
                             last_proxy_up = up;
                             let _ = proxy2.send_event(UserEvent::VpnChanged);
                         }
-                    } else if last_proxy_up {
-                        last_proxy_up = false;
+                        let state_key = format!("{}|{}", st.state, st.key);
+                        if state_key != last_state {
+                            last_state = state_key;
+                            let _ = proxy2.send_event(UserEvent::VpnChanged);
+                        }
+                    } else {
+                        if last_proxy_up {
+                            last_proxy_up = false;
+                        }
+                        if !last_state.is_empty() {
+                            last_state.clear();
+                            let _ = proxy2.send_event(UserEvent::VpnChanged);
+                        }
                     }
                     // every ~2s: re-fingerprint the jar folder (a jar was
                     // sealed by this launcher, or copied in / deleted from
@@ -964,8 +1044,8 @@ fn main() {
             }
             #[cfg(windows)]
             Event::UserEvent(UserEvent::TrayQuit) => {
-                // a real quit: from here on, closing is closing
-                QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                // a real quit (the menu's Quit item); the tray's own window
+                // close path never reaches here, so nothing else has to know
                 std::process::exit(103);
             }
             Event::UserEvent(UserEvent::ChromeMsg(wid, payload)) => {
@@ -1024,6 +1104,17 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::TabLoad(hwnd, loading)) => {
+                for w in wins.values_mut() {
+                    if let Some(idx) = w.tab_index_by_hwnd(hwnd) {
+                        if w.tabs[idx].loading != loading {
+                            w.tabs[idx].loading = loading;
+                            w.sync_tabs();
+                        }
+                        break;
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::TabMsg(hwnd, payload)) => {
                 let tab_url = wins
                     .values()
@@ -1051,7 +1142,7 @@ fn main() {
                 // the launcher list never showed it.
                 for w in wins.values_mut() {
                     if w.is_launcher {
-                        reload_launcher(&app, w, Some(&name));
+                        reload_launcher(&app, w, Some(&name), None);
                         break;
                     }
                 }
@@ -1068,14 +1159,15 @@ fn main() {
             Event::UserEvent(UserEvent::RecolorDone(name)) => {
                 for w in wins.values_mut() {
                     if w.is_launcher {
-                        reload_launcher(&app, w, None);
                         let mut msg = format!("\u{201c}{}\u{201d} got a new jar color", name);
                         if name.eq_ignore_ascii_case(&app.name)
                             && app.settings().launcher_icon_color.is_some()
                         {
                             msg.push_str(" — the exe icon updates on the next launch");
                         }
-                        toast(&w.chrome, &msg, true);
+                        // the note rides INSIDE the reloaded document: a toast
+                        // evaluated after load_html lands on the old one
+                        reload_launcher(&app, w, None, Some((&msg, true)));
                         break;
                     }
                 }
@@ -1083,16 +1175,11 @@ fn main() {
             Event::UserEvent(UserEvent::DeleteDone(name, result)) => {
                 for w in wins.values_mut() {
                     if w.is_launcher {
-                        match result {
-                            Ok(()) => {
-                                reload_launcher(&app, w, None);
-                                toast(&w.chrome, &format!("\u{201c}{}\u{201d} deleted, data folder too", name), true);
-                            }
-                            Err(e) => {
-                                reload_launcher(&app, w, None);
-                                toast(&w.chrome, &e, false);
-                            }
-                        }
+                        let (msg, ok) = match result {
+                            Ok(()) => (format!("\u{201c}{}\u{201d} deleted, data folder too", name), true),
+                            Err(e) => (e, false),
+                        };
+                        reload_launcher(&app, w, None, Some((&msg, ok)));
                         break;
                     }
                 }
@@ -1185,30 +1272,35 @@ fn main() {
             }
             Event::UserEvent(UserEvent::SubImported(wid, url, res)) => {
                 if let Some(w) = wins.get_mut(&wid) {
-                    if w.is_launcher {
-                        match res {
+                    // configs are installation-wide, so a jar tab that asked
+                    // for an import gets it too (the old code silently dropped
+                    // the result for every non-launcher window)
+                    let (msg, ok) = match res {
                         Ok(body) => {
                             let (added, skipped) = vpn.import_subscription(&body);
                             // remember the sub URL for one-click re-import
                             let mut st = app.settings();
                             st.vpn_sub_url = url.clone();
                             app.settings_save(&st);
-                            refresh_launcher_vpn(&app, &vpn, w);
-                            let msg = format!(
-                                "Subscription: {} config{} imported{}",
-                                added,
-                                if added == 1 { "" } else { "s" },
-                                if skipped > 0 { format!(", {} skipped (unsupported)", skipped) } else { String::new() }
-                            );
-                            toast(&w.chrome, &msg, true);
-                            eval(&w.chrome, &format!("if(window.SubDone)SubDone({},true);", jstr(&msg)));
+                            (
+                                format!(
+                                    "Subscription: {} config{} imported{}",
+                                    added,
+                                    if added == 1 { "" } else { "s" },
+                                    if skipped > 0 { format!(", {} skipped (unsupported)", skipped) } else { String::new() }
+                                ),
+                                true,
+                            )
                         }
-                        Err(e) => {
-                            let msg = format!("Subscription failed: {}", e);
-                            toast(&w.chrome, &msg, false);
-                            eval(&w.chrome, &format!("if(window.SubDone)SubDone({},false);", jstr(&msg)));
-                        }
-                        }
+                        Err(e) => (format!("Subscription failed: {}", e), false),
+                    };
+                    if w.is_launcher {
+                        refresh_launcher_vpn(&app, &vpn, w);
+                        toast(&w.chrome, &msg, ok);
+                        eval(&w.chrome, &format!("if(window.SubDone)SubDone({},{});", jstr(&msg), ok));
+                    } else {
+                        refresh_dock(&app, &vpn, w);
+                        toast(&w.chrome, &msg, ok);
                     }
                 }
             }
@@ -1229,7 +1321,7 @@ fn main() {
                 // launcher reloads without needing a window focus event.
                 for w in wins.values_mut() {
                     if w.is_launcher && sig != w.shelf_sig {
-                        reload_launcher(&app, w, None);
+                        reload_launcher(&app, w, None, None);
                     }
                 }
             }
@@ -1282,14 +1374,36 @@ fn main() {
                     #[cfg(windows)]
                     if !w.maximized && w.window.is_maximized() {
                         if let Some((x, y, ww, hh)) = work_area(&w.window) {
-                            w.restore = w
-                                .window
-                                .outer_position()
-                                .ok()
-                                .map(|p| (p.x, p.y, w.window.inner_size().width, w.window.inner_size().height));
+                            // restore to where the window WAS, not to the
+                            // maximized geometry the event arrived with (the
+                            // old code stored that, so "restore" did nothing)
+                            let size = w.window.inner_size();
+                            let keep = w
+                                .last_pos
+                                .map(|(px, py)| (px, py, size.width, size.height))
+                                .or_else(|| {
+                                    w.window.outer_position().ok().map(|p| {
+                                        (p.x, p.y, size.width, size.height)
+                                    })
+                                });
+                            w.restore = keep;
                             w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
                             w.window.set_inner_size(tao::dpi::PhysicalSize::new(ww as u32, hh as u32));
                             w.maximized = true;
+                            w.os_max = true;
+                        }
+                    }
+                    // …and the reverse: the WM restored a window we clamped
+                    // (Win+Down, a tiling WM, dragging it off the top edge).
+                    // Our own state has to follow, or the 6 px resize gutter
+                    // stays gone and the caption keeps showing "restore".
+                    if w.os_max && w.maximized && !w.window.is_maximized() {
+                        w.maximized = false;
+                        w.os_max = false;
+                    }
+                    if !w.maximized {
+                        if let Ok(p) = w.window.outer_position() {
+                            w.last_pos = Some((p.x, p.y));
                         }
                     }
                     w.relayout();
@@ -1343,7 +1457,7 @@ fn main() {
                         let sig = jbl::shelf_signature(&app);
                         if sig != w.shelf_sig {
                             w.shelf_sig = sig;
-                            reload_launcher(&app, w, None);
+                            reload_launcher(&app, w, None, None);
                         }
                     } else if let Some(t) = w.tabs.get(w.active) {
                         let _ = t.wv.focus();
@@ -1436,7 +1550,10 @@ fn open_launcher(
             suggest_q: String::new(),
             tabs_sent: String::new(),
             maximized: false,
+            os_max: false,
             restore: None,
+            last_pos: None,
+            app: app.clone(),
         },
     );
 }
@@ -1517,7 +1634,10 @@ fn open_browser(
         suggest_q: String::new(),
         tabs_sent: String::new(),
         maximized: false,
+        os_max: false,
         restore: None,
+        last_pos: None,
+        app: app.clone(),
     };
     w.new_tab(ctx, app, start_url);
     wins.insert(wid, w);
@@ -1561,6 +1681,16 @@ fn chrome_msg(
             let proxy_bg = proxy.clone();
             let app2 = app.clone();
             std::thread::spawn(move || {
+                // CREATING must be cleared on EVERY exit path: a panic inside
+                // create_instance / the icon swap left it true forever, so
+                // "New jar" was dead until the app restarted.
+                struct CreatingGuard;
+                impl Drop for CreatingGuard {
+                    fn drop(&mut self) {
+                        CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let _guard = CreatingGuard;
                 let result = jbl::create_instance(&app2, None, None).and_then(|inst| {
                     // stamp the new exe with its jar-color icon — but the icon
                     // is cosmetic and the marker is not: if the resource
@@ -1581,7 +1711,6 @@ fn chrome_msg(
                     Ok(inst) => UserEvent::CreateDone(inst.name, inst.color),
                     Err(e) => UserEvent::CreateFailed(e),
                 });
-                CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
             });
         }
         "launch" => {
@@ -1610,7 +1739,7 @@ fn chrome_msg(
             let _ = std::fs::create_dir_all(&dir);
             open_folder(&dir);
         }
-        "refresh" => reload_launcher(app, w, None),
+        "refresh" => reload_launcher(app, w, None, None),
 
         // ---- launcher sections (Jars / VPN / Settings nav) ----
         "secload" => {
@@ -1692,27 +1821,23 @@ fn chrome_msg(
         "opendownloads" => open_folder(&app.downloads_dir()),
         "copybrowsers" => {
             let p = app.jars_dir.to_string_lossy().to_string();
-            let js = format!(
-                "if(navigator.clipboard)navigator.clipboard.writeText({});",
-                serde_json::to_string(&p).unwrap_or_default()
-            );
-            eval(&w.chrome, &js);
-            toast(&w.chrome, "Path copied", true);
+            // JarBrowser.copyText has an execCommand fallback and toasts
+            // HONESTLY: the old inline navigator.clipboard call silently
+            // failed in a load_html document and still toasted "Path copied"
+            eval(&w.chrome, &format!("if(window.JarBrowser)JarBrowser.copyText({});", jstr(&p)));
         }
         "rename" => {
             let old = str_of("name");
             let new = str_of("newname");
-            match jbl::rename_instance(app, old, new, &icon_swapper) {
-                Ok(renamed) => {
-                    reload_launcher(app, w, None);
-                    toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d}", renamed), true);
-                }
-                Err(e) => {
-                    // reload regardless: a rejected name must visibly revert
-                    reload_launcher(app, w, None);
-                    toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
-                }
-            }
+            // the outcome rides INSIDE the reloaded document (a toast fired
+            // after load_html dies with the old one — every rename
+            // confirmation and every rejected-name error used to vanish)
+            let (msg, ok) = match jbl::rename_instance(app, old, new, &icon_swapper) {
+                Ok(renamed) => (format!("Renamed to \u{201c}{}\u{201d}", renamed), true),
+                Err(e) => (format!("{} — use letters, digits, - and _", e), false),
+            };
+            // reload regardless: a rejected name must visibly revert
+            reload_launcher(app, w, None, Some((&msg, ok)));
         }
         "editjar" => {
             // rename + recolor in one shot. The panel used to send `rename`
@@ -1728,8 +1853,8 @@ fn chrome_msg(
                 match jbl::rename_instance(app, &old_name, &want, &icon_swapper) {
                     Ok(n) => Ok(n),
                     Err(e) => {
-                        reload_launcher(app, w, None);
-                        toast(&w.chrome, &format!("{} — use letters, digits, - and _", e), false);
+                        let msg = format!("{} — use letters, digits, - and _", e);
+                        reload_launcher(app, w, None, Some((&msg, false)));
                         Err(e)
                     }
                 }
@@ -1752,10 +1877,12 @@ fn chrome_msg(
                     });
                 }
                 None => {
-                    reload_launcher(app, w, None);
-                    if want != old_name {
-                        toast(&w.chrome, &format!("Renamed to \u{201c}{}\u{201d}", final_name), true);
-                    }
+                    let note = if want != old_name {
+                        Some((format!("Renamed to \u{201c}{}\u{201d}", final_name), true))
+                    } else {
+                        None
+                    };
+                    reload_launcher(app, w, None, note.as_ref().map(|(m, ok)| (m.as_str(), *ok)));
                 }
             }
         }
@@ -1998,14 +2125,15 @@ fn chrome_msg(
             app.log("cleared history");
         }
 
-        // ---- theme (light/dark for this jar's internal pages) ----
-        // The switch lives in Settings now (the toolbar button is gone): the
-        // page sends the value it wants, and a missing value still toggles.
+        // ---- theme (light / dark / sync with the OS) ----
+        // The switch lives in Settings: the page sends the value it wants,
+        // and a missing value still toggles.
         "theme" => {
             let want = str_of("v");
             let next = match want {
                 "dark" => "dark",
                 "light" => "light",
+                "sync" => "sync",
                 _ => {
                     if app.theme() == "dark" {
                         "light"
@@ -2014,7 +2142,7 @@ fn chrome_msg(
                     }
                 }
             };
-            if app.theme() == next {
+            if app.theme_pref() == next {
                 return;
             }
             app.set_theme(next);
@@ -2027,6 +2155,7 @@ fn chrome_msg(
                         "Settings" => ui::settings_page(app),
                         "Site Data" => ui::sitedata_page(app, &collect_cookies(w)),
                         "History" => ui::history_page(app),
+                        "Favorites" => ui::favorites_page(app),
                         _ => ui::newtab_page(app),
                     };
                     w.render_internal(app, page, &t.title.clone());
@@ -2036,7 +2165,45 @@ fn chrome_msg(
                     eval(&t.wv, &format!("if(window.JarBrowser)JarBrowser.setIdentity({});", app_identity(app)));
                 }
             }
-            toast(&w.chrome, &format!("Theme: {}", next), true);
+            let msg = match next {
+                "sync" => format!(
+                    "Theme: following your system ({})",
+                    if app.theme() == "dark" { "dark" } else { "light" }
+                ),
+                other => format!("Theme: {}", other),
+            };
+            toast(&w.chrome, &msg, true);
+        }
+
+        // ---- favorites ----
+        "favtoggle" => {
+            let Some(t) = w.tabs.get(w.active) else { return };
+            if t.url.trim().is_empty() {
+                toast(&w.chrome, "Only a web page can be starred", false);
+                return;
+            }
+            let (url, title) = (t.url.clone(), t.title.clone());
+            let on = app.favorite_toggle(&url, &title);
+            w.sync_tabs();
+            toast(
+                &w.chrome,
+                &if on {
+                    format!("Added \u{201c}{}\u{201d} to favorites", if title.is_empty() { url.clone() } else { title })
+                } else {
+                    "Removed from favorites".to_string()
+                },
+                true,
+            );
+        }
+        "favremove" => {
+            let url = str_of("v");
+            if app.favorite_remove(url) {
+                w.render_internal(app, ui::favorites_page(app), "Favorites");
+                toast(&w.chrome, "Removed from favorites", true);
+            }
+        }
+        "favorites" => {
+            w.render_internal(app, ui::favorites_page(app), "Favorites");
         }
 
         // ---- navigation ----
@@ -2054,7 +2221,14 @@ fn chrome_msg(
             if let Some(tab) = w.tabs.get_mut(w.active) {
                 let _ = tab.wv.load_url(&url);
                 tab.url = url;
+                // a web navigation: no privilege token, no pending save
+                // bubble, and the spinner starts right away (the page-load
+                // handler would only fire once the first byte is in)
+                tab.priv_tok.clear();
+                tab.pending_pwd = None;
+                tab.loading = true;
             }
+            w.sync_tabs();
         }
         "back" => {
             if let Some(t) = w.tabs.get(w.active) {
@@ -2104,6 +2278,19 @@ fn chrome_msg(
                 "j" => w.render_internal(app, ui::vault_page(app), "Passwords"),
                 "h" => w.render_internal(app, ui::history_page(app), "History"),
                 "p" => w.pending_dock = Some(w.vpn_dock.is_none()),
+                "d" => {
+                    // Ctrl+D: star / unstar the page in the active tab
+                    if let Some(t) = w.tabs.get(w.active) {
+                        if t.url.trim().is_empty() {
+                            toast(&w.chrome, "Only a web page can be starred", false);
+                        } else {
+                            let (url, title) = (t.url.clone(), t.title.clone());
+                            let on = app.favorite_toggle(&url, &title);
+                            w.sync_tabs();
+                            toast(&w.chrome, if on { "Added to favorites" } else { "Removed from favorites" }, true);
+                        }
+                    }
+                }
                 "r" => {
                     if let Some(t) = w.tabs.get(w.active) {
                         let _ = t.wv.reload();
@@ -2215,7 +2402,7 @@ fn chrome_msg(
             }
             app.set_engine(engine);
             if w.is_launcher {
-                reload_launcher(app, w, None);
+                reload_launcher(app, w, None, None);
             } else if w.tabs.get(w.active).map(|t| t.url.is_empty()).unwrap_or(false) {
                 w.render_internal(app, ui::newtab_page(app), "New Tab");
             }
@@ -2491,7 +2678,7 @@ fn refresh_launcher_vpn(app: &jbl::App, vpn: &Arc<jbl::vpn::VpnService>, w: &mut
 /// Returns true when it did (the caller must then NOT remove the window).
 fn hide_launcher_to_tray(wins: &HashMap<WindowId, Win>, wid: WindowId) -> bool {
     use std::sync::atomic::Ordering::SeqCst;
-    if !TRAY_ACTIVE.load(SeqCst) || QUIT_REQUESTED.load(SeqCst) {
+    if !TRAY_ACTIVE.load(SeqCst) {
         return false;
     }
     let Some(w) = wins.get(&wid) else {
@@ -2504,7 +2691,7 @@ fn hide_launcher_to_tray(wins: &HashMap<WindowId, Win>, wid: WindowId) -> bool {
     true
 }
 
-fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
+fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>, note: Option<(&str, bool)>) {
     // only the launcher window ever reloads its own page
     if !w.is_launcher {
         return;
@@ -2514,20 +2701,25 @@ fn reload_launcher(app: &jbl::App, w: &mut Win, fresh: Option<&str>) {
     w.tabs_sent.clear();
     w.shelf_sig = jbl::shelf_signature(app);
     let mut html = ui::launcher_page(app);
+    // Everything the reloaded page must know goes INTO the document: an eval
+    // fired right after load_html runs on the OLD document (WebView2 swaps it
+    // asynchronously) and dies with it. That is why the celebration below is
+    // embedded — and why every confirmation / error toast used to vanish
+    // (rename, recolor, delete all reload the shelf).
+    let mut inject = String::new();
     if let Some(name) = fresh {
-        // embed the celebration INTO the document: evals fired right after
-        // load_html run on the old document (WebView2 swaps it async) and
-        // die with it — the page itself pulses the card, toasts and clears
-        // the busy create button once it is live
         let jname = serde_json::to_string(name).unwrap_or_default();
-        html = html.replacen(
-            "</body>",
-            &format!(
-                "<script>window.__jarbFresh={jname};</script></body>",
-                jname = jname
-            ),
-            1,
-        );
+        inject.push_str(&format!("<script>window.__jarbFresh={};</script>", jname));
+    }
+    if let Some((msg, ok)) = note {
+        inject.push_str(&format!(
+            "<script>window.__jarbToast={{msg:{},ok:{}}};</script>",
+            jstr(msg),
+            if ok { "true" } else { "false" }
+        ));
+    }
+    if !inject.is_empty() {
+        html = html.replacen("</body>", &format!("{}</body>", inject), 1);
     }
     let _ = w.chrome.load_html(&html);
     eval(
@@ -2657,12 +2849,24 @@ fn tab_msg(
 
     // ---- origin gate ----
     // USER_JS (and therefore window.ipc) is injected into EVERY tab, including
-    // remote pages, so any website can post arbitrary IPC. Internal pages have
-    // an empty tab.url; a web page never does. Privileged commands are only
-    // honored for internal pages — otherwise a hostile site could wipe the
-    // vault/cookies/history, overwrite saved logins for another host, delete
-    // VPN configs or point the tunnel at its own server.
-    let internal = tab_url.trim().is_empty();
+    // remote pages, so any website can post arbitrary IPC. The gate used to be
+    // "is tab.url empty?", which is a RACE: `render_internal` clears tab.url
+    // the moment the user clicks Passwords/History/Settings, while the hostile
+    // document is still running and its queued messages are still being
+    // drained — every privileged command was accepted in that window.
+    //
+    // Now each internal render embeds a fresh 128-bit token in its document
+    // (`ui::with_priv_token`) and USER_JS attaches it to every message. A web
+    // page never sees a token, so it cannot drive the vault, cookies, history,
+    // favorites, settings or the VPN — not even during that window.
+    let tok = v.get("tok").and_then(|c| c.as_str()).unwrap_or("");
+    let internal = {
+        let want = wins
+            .values()
+            .find_map(|w| w.tabs.get(idx).map(|t| t.priv_tok.clone()))
+            .unwrap_or_default();
+        !want.is_empty() && !tok.is_empty() && tok == want
+    };
     // `suggest` is deliberately NOT allowed from a web page: it answers with
     // this jar's history (titles + URLs) and the page can read the reply, so
     // a hostile site could dump the whole history by probing 2-char prefixes.
@@ -2748,6 +2952,11 @@ fn tab_msg(
                     if let Some(tab) = w.tabs.get_mut(idx) {
                         let _ = tab.wv.load_url(&url);
                         tab.url = url;
+                        // a web navigation: no privilege token, no pending
+                        // save bubble, and the spinner starts now
+                        tab.priv_tok.clear();
+                        tab.pending_pwd = None;
+                        tab.loading = true;
                     }
                     w.sync_tabs();
                 }
@@ -2767,12 +2976,19 @@ fn tab_msg(
                 let title = w.tabs.get(idx).map(|t| t.title.clone()).unwrap_or_default();
                 let page = match title.as_str() {
                     "Settings" => ui::settings_page(app),
+                    "Favorites" => ui::favorites_page(app),
                     _ => ui::newtab_page(app),
                 };
                 if let Some(tab) = w.tabs.get_mut(idx) {
-                    let _ = tab.wv.load_html(&page);
-                    tab.title = if title == "Settings" { "Settings".into() } else { "New Tab".into() };
+                    // an internal re-render needs a FRESH privilege token, or
+                    // the page it replaces keeps the right to drive privileged
+                    // commands (see the gate above)
+                    let tok = new_priv_token();
+                    let _ = tab.wv.load_html(&ui::with_priv_token(&page, &tok));
+                    tab.priv_tok = tok;
+                    tab.title = if title == "Settings" { "Settings".into() } else if title == "Favorites" { "Favorites".into() } else { "New Tab".into() };
                     tab.url = String::new();
+                    tab.loading = true;
                 }
                 w.sync_tabs();
             }
@@ -2785,7 +3001,8 @@ fn tab_msg(
         // re-dispatch through chrome_msg like the other internal pages
         | "vpn" | "vpntoggle" | "vpnclose" | "vpnopen" | "vpnconnect" | "vpndisconnect"
         | "vpndelete" | "vpnconnectsaved" | "vpnsub"
-        | "history" | "clearhistory" | "theme" | "netmode" | "suggest" | "sugsel" | "sugclose" => {
+        | "history" | "clearhistory" | "theme" | "netmode" | "suggest" | "sugsel" | "sugclose"
+        | "copytext" | "favorites" | "favtoggle" | "favremove" => {
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {
@@ -2826,6 +3043,10 @@ fn tab_msg(
                 .vault_match_host(&host)
                 .map(|e| decrypt_pw(&e.enc).map(|p| p == pass).unwrap_or(false))
                 .unwrap_or(false);
+            // remember WHAT we offered: pwdsave / pwdnever are only honoured
+            // for this host + password (a page could otherwise overwrite the
+            // user's real saved login for its own site with one post)
+            w.tabs[idx].pending_pwd = Some((host.clone(), pass.to_string()));
             eval(
                 &w.tabs[idx].wv,
                 &format!(
@@ -2838,12 +3059,20 @@ fn tab_msg(
         "pwdsave" => {
             // the host comes from the TAB's own url, never from the payload:
             // a web page must not be able to write (or overwrite) a vault
-            // entry for some other site
+            // entry for some other site — and it may only save what the save
+            // bubble actually offered (see `pending_pwd`)
             let url = if tab_url.trim().is_empty() { str_of("url") } else { tab_url };
             let host = jbl::host_of(url);
             let pass = str_of("pass");
             if host.is_empty() || pass.is_empty() {
                 return;
+            }
+            match w.tabs[idx].pending_pwd.take() {
+                Some((ph, pp)) if ph == host && pp == pass => {}
+                _ => {
+                    app.log("blocked a password save that no save bubble offered");
+                    return;
+                }
             }
             match encrypt_pw(pass) {
                 Ok(enc) => {
@@ -2864,7 +3093,18 @@ fn tab_msg(
         }
         "pwdnever" => {
             let url = if tab_url.trim().is_empty() { str_of("url") } else { tab_url };
-            app.never_save_add(&jbl::host_of(url));
+            let host = jbl::host_of(url);
+            // only the site the bubble was offered for, and only while it is
+            // pending — a page could otherwise silently add itself to the
+            // never-save list (or remove the prompt for good)
+            match w.tabs[idx].pending_pwd.take() {
+                Some((ph, _)) if ph == host && !host.is_empty() => {}
+                _ => {
+                    app.log("blocked a never-save that no save bubble offered");
+                    return;
+                }
+            }
+            app.never_save_add(&host);
             toast(&w.chrome, "Never save passwords for this site", true);
         }
         "pwdused" => {

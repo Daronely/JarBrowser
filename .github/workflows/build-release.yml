@@ -88,7 +88,10 @@ jobs:
           # binary reported 3.10.1, and a workflow_dispatch on main produced
           # "Version: main", which dpkg-deb rejects
           V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          if [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
+          # only a TAG must match Cargo.toml: on workflow_dispatch
+          # GITHUB_REF_NAME is the branch name, so the guard failed every
+          # manual run AFTER the tests and the build had already succeeded
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $V"
             exit 1
           fi

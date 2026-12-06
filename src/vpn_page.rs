@@ -80,8 +80,7 @@ html,body { height:100%; }
 #dock .stats { display:flex; gap:14px; color:#718093; font-size:.72rem; align-items:center; }
 #dock .stats b { color:#dbe3ec; font-weight:640; }
 #dock .btns { display:flex; gap:7px; }
-#dock .cont { display:flex; align-items:center; gap:8px; padding:9px 14px 10px; overflow-x:auto;
-  scrollbar-width:thin; }
+#dock .cont { display:flex; align-items:center; gap:8px; padding:9px 14px 10px; overflow-x:auto; }
 .pick { display:flex; align-items:center; gap:8px; flex-shrink:0; font:inherit; font-size:12px;
   padding:7px 13px; background:#0f141f; border:1.5px solid #1e2634; border-radius:999px;
   cursor:pointer; transition:border-color .13s, transform .1s; }
@@ -105,15 +104,11 @@ html,body { height:100%; }
 .spark { width:110px; height:22px; color:var(--jb); flex-shrink:0; }
 "#;
 
-    let err_html = error
-        .map(|e| format!(r#"<div class="err">{}</div>"#, ui::esc(&e)))
-        .unwrap_or_default();
-
     format!(
         r#"{shell}<div id="dock">
   <div class="head">
     <span class="dot"></span>
-    <span class="state">{state_label}</span>
+    <span class="state" id="v-state">{state_label}</span>
     <span class="meta">{name}{sep}{kind}</span>
     <span class="grow"></span>
     <span class="stats">
@@ -127,7 +122,7 @@ html,body { height:100%; }
       <button class="dbtn" data-cmd="vpnclose" id="x" title="Close panel">Close</button>
     </span>
   </div>
-  {err_html}
+  <div class="err" id="v-err"{err_disp}>{err_html}</div>
   <div class="cont">
     {rows}
   </div>
@@ -167,6 +162,23 @@ JarBrowser.bind(document);
       var set = function (id, v) {{
         var el = document.getElementById(id); if (el) el.textContent = v;
       }};
+      // The state label, the dot and the Disconnect button are AUTHORITATIVE
+      // here: a re-render only happens on a state change, and without this a
+      // failed connect left the dock on "Connecting…" forever (the error text
+      // and the red dot were unreachable).
+      var LABELS = {{ connected: ['Connected', '#22c55e'], connecting: ['Connecting…', '#f59e0b'],
+                     error: ['Error', '#ef4444'] }};
+      var lbl = LABELS[st.state] || ['Off', '#9aa3b2'];
+      set('v-state', lbl[0]);
+      var dot = document.querySelector('#dock .head .dot');
+      if (dot) dot.style.background = lbl[1];
+      var disc = document.getElementById('disc');
+      if (disc) disc.disabled = !(st.state === 'connected' || st.state === 'connecting');
+      var err = document.getElementById('v-err');
+      if (err) {{
+        if (st.error) {{ err.textContent = st.error; err.style.display = ''; }}
+        else {{ err.textContent = ''; err.style.display = 'none'; }}
+      }}
       set('v-ping', st.stats.ping_ms ? st.stats.ping_ms + ' ms' : '—');
       set('v-speed', f(st.stats.speed));
       var s = st.stats.since_ms ? Math.floor((Date.now() - st.stats.since_ms) / 1000) : 0;
@@ -176,13 +188,14 @@ JarBrowser.bind(document);
   }};
 }})();
 </script></body></html>"#,
-        shell = ui::shell_dark(&format!("{} — VPN", ui::esc(&app.name)), accent, extra)
+        shell = ui::shell_dark(&format!("{} — VPN", app.name), accent, extra)
             .replace("VARSTATE", dot),
         state_label = state_label,
         name = ui::esc(&name),
         sep = if !name.is_empty() && !kind.is_empty() { " · " } else { "" },
         kind = ui::esc(&kind),
-        err_html = err_html,
+        err_html = ui::esc(error.as_deref().unwrap_or("")),
+        err_disp = if error.is_some() { "" } else { r#" style="display:none""# },
         ping = ping,
         speed = speed,
         up = up,

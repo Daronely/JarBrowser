@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "4.11.132"
+version = "4.15.187"
 edition = "2021"
 # `is_multiple_of` on integers (1.87) is used in main.rs / vpn/config.rs
 rust-version = "1.87"
@@ -51,6 +51,10 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
+    # the per-user Themes\Personalize key (AppsUseLightTheme): "sync with
+    # Windows" for the theme. Inbound's OS-proxy reader already used this
+    # module and only compiled because wry/tao happen to enable it.
+    "Win32_System_Registry",
     # MonitorFromWindow + GetMonitorInfoW: the work area a frameless window
     # maximizes into (the OS maximize would cover the taskbar).
     "Win32_Graphics_Gdi",

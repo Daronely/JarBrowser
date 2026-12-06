@@ -40,7 +40,7 @@ const TABS = [
 ];
 const pushStats = (p, n = 24) => p.evaluate((count) => {
   for (let i = 0; i < count; i++) {
-    window.VpnUI.push({ stats: {
+    window.VpnUI.push({ state: 'connected', error: '', stats: {
       ping_ms: 28 + (i % 5),
       speed: Math.round(40000 * Math.abs(Math.sin(i / 3)) + 6000),
       tx: 12_345_678, rx: 76_543_210,
@@ -72,6 +72,7 @@ await shot('chrome.html', 'chrome', { h: 96, pre: async (p) => {
   });
 }});
 await shot('newtab.html', 'newtab');
+await shot('favorites.html', 'favorites', { w: 1280, h: 577 });
 await shot('newtab_dark.html', 'newtab-dark', { w: 1280, h: 577 });
 await shot('history.html', 'history', { w: 1280, h: 577 });
 await shot('vault.html', 'vault');

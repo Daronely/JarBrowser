@@ -451,6 +451,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsStream<S> {
                 }
             }
         }
+        // …and a PARTIALLY written control frame must be retried here too:
+        // `flush_pending` returning Pending registered no waker for the read
+        // side, and the inner `poll_read` below overwrites tokio's single
+        // writability slot — the pong bytes sat in `wbuf` until some unrelated
+        // write happened (or forever, on an idle tunnel).
+        if this.wctl && this.wpos < this.wbuf.len() {
+            match this.flush_pending(cx) {
+                Poll::Pending => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(_)) => {
+                    this.wbuf.clear();
+                    this.wpos = 0;
+                    this.wlast = 0;
+                    this.wctl = false;
+                }
+            }
+        }
         loop {
             if matches!(this.rstate, ReadState::Closed) {
                 return Poll::Ready(Ok(())); // clean EOF
@@ -568,10 +585,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsStream<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        // best-effort empty close frame, ONCE (every call used to append
-        // another close frame, and a Pending flush truncated the first one)
+        // 1. finish whatever is still in flight (a data frame, a pong): the
+        //    close frame below REPLACES wbuf, so a Pending flush here used to
+        //    abandon those bytes.
+        if this.wpos < this.wbuf.len() {
+            match this.flush_pending(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(_)) => {
+                    this.wbuf.clear();
+                    this.wpos = 0;
+                    this.wlast = 0;
+                    this.wctl = false;
+                }
+            }
+        }
+        // 2. one empty close frame, and it must be FULLY written before the
+        //    TCP write half goes down: `close_sent` used to be set BEFORE the
+        //    flush, so a Pending flush truncated the frame and every later
+        //    poll_shutdown skipped it and shut the socket down mid-frame.
         if !this.close_sent {
-            this.close_sent = true;
             let mask = this.next_mask();
             this.wbuf = encode_frame(0x8, &[], &mask);
             this.wpos = 0;
@@ -584,6 +617,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsStream<S> {
                     this.wbuf.clear();
                     this.wpos = 0;
                     this.wctl = false;
+                    this.close_sent = true;
                 }
             }
         }

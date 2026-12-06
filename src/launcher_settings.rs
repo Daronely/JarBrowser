@@ -47,7 +47,7 @@ pub fn launcher_settings_page(app: &jbl::App) -> String {
 .btn.small { padding:7px 14px; font-size:12.5px; border-radius:10px; background:#131924; color:#c6d0dc;
   border:1px solid #262f3e; display:inline-flex; align-items:center; gap:7px; }
 .btn.small:hover { border-color:#3a4658; color:#f4f7fb; }
-.btn.small.save { background:VARACC; color:#131318; border:none; font-weight:700; }
+.btn.small.save { background:VARACC; color:VARON; border:none; font-weight:700; }
 input.dir { width:100%; font:inherit; font-size:13px; padding:11px 14px; color:#e6edf3;
   background:#12161f; border:1.5px solid #202836; border-radius:12px; outline:none; }
 input.dir:focus { border-color:VARACC; }
@@ -56,7 +56,7 @@ input.dir::placeholder { color:#566070; }
 .chip { padding:8px 16px; border-radius:999px; background:#131924; border:1px solid #262f3e;
   color:#8b98ab; font:inherit; font-size:13px; cursor:pointer; }
 .chip:hover { border-color:#3a4658; color:#c6d0dc; }
-.chip.on { background:VARACC; border-color:transparent; color:#131318; font-weight:700; }
+.chip.on { background:VARACC; border-color:transparent; color:VARON; font-weight:700; }
 .hint { color:#5d6980; font-size:.78rem; margin-top:10px; }
 .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; }
 .data { color:#5d6980; font-size:.8rem; margin-top:6px; }
@@ -134,6 +134,7 @@ JarBrowser.bind(document);
 }})();
 </script></body></html>"#,
         shell = ui::shell_dark("Settings — JarBrowser", accent, extra)
+            .replace("VARON", ui::on_accent(accent))
             .replace("VARACC", accent),
         bdir = ui::esc(&app.jars_dir.to_string_lossy()),
         jars_note = if app.jars_is_fallback {

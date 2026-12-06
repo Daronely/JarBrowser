@@ -77,8 +77,9 @@ pub struct VpnService {
     /// ALWAYS derived from it (plus the tunnel, when one is up) — that is what
     /// makes switching modes instant: no webview is ever rebuilt.
     mode: Mutex<crate::NetMode>,
-    /// The tunnel route while a tunnel is up (None otherwise).
-    tunnel: Mutex<Option<Route>>,
+    /// The tunnel route while a tunnel is up (None otherwise). Shared with
+    /// the probe task so a failed connect can forget the dead tunnel.
+    tunnel: Arc<Mutex<Option<Route>>>,
 }
 
 impl VpnService {
@@ -89,7 +90,7 @@ impl VpnService {
             store: Mutex::new(None),
             local: Mutex::new(None),
             mode: Mutex::new(crate::NetMode::Direct),
-            tunnel: Mutex::new(None),
+            tunnel: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -135,6 +136,11 @@ impl VpnService {
                     let (p, hp2) = (inbound.port, inbound.http_port);
                     if let Err(e) = Inbound::self_test(p, hp2).await {
                         last = format!("self-test failed: {}", e);
+                        // `Inbound` has no Drop that stops it: without this the
+                        // two accept loops (and their ports) stayed alive for
+                        // the rest of the process, serving a ghost proxy on
+                        // loopback while the app browsed directly.
+                        inbound.stop();
                         continue;
                     }
                     *self.local.lock().unwrap() = Some(Arc::new(inbound));
@@ -214,6 +220,15 @@ impl VpnService {
             if let Ok(mut f) = opts.open(&path) {
                 use std::io::Write;
                 let _ = f.write_all(json.as_bytes());
+                // `mode(0o600)` only applies when the file is CREATED: a
+                // vpn.json written by an older build, restored from a backup
+                // or copied between profiles kept its 0644 and stayed
+                // world-readable (it holds WireGuard private keys).
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+                }
             }
         }
     }
@@ -331,6 +346,7 @@ impl VpnService {
         // AND built a current-thread runtime per connect).
         let h2 = handle.clone();
         let inbound2 = inbound.clone();
+        let tunnel_slot = self.tunnel.clone();
         rt.spawn(async move {
             let stats = h2.stats.clone();
             // probe THROUGH the real local proxy (the same port the webviews
@@ -351,6 +367,11 @@ impl VpnService {
                     // working; the listener itself stays up
                     inbound2.set_direct();
                     h2.shutdown.store(true, Ordering::Relaxed);
+                    // …and forget the dead tunnel: `apply_route` derives the
+                    // route from `self.tunnel` in Tunnel mode, so leaving it
+                    // here re-installed a dead Route::Tunnel the next time
+                    // the network mode was touched
+                    *tunnel_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     return;
                 }
             }

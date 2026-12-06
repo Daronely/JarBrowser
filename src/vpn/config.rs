@@ -199,6 +199,12 @@ fn host_port(hostport: &str) -> Result<(String, u16), String> {
     if let Some(i) = hostport.rfind(':') {
         let (h, p) = hostport.split_at(i);
         let port = p[1..].parse::<u16>().map_err(|_| "bad port".to_string())?;
+        // port 0 parses cleanly but can never be connected to: a subscription
+        // full of ":0" entries used to import as "valid" configs that fail
+        // every dial with an opaque error
+        if port == 0 {
+            return Err("port 0".into());
+        }
         let h = h.trim_matches(|c| c == '[' || c == ']').to_string();
         if h.is_empty() {
             return Err("no host".into());
@@ -247,12 +253,22 @@ fn parse_transport(query: &str, kind: &str, host_fallback: &str) -> Result<Trans
         .unwrap_or_else(|| "tcp".into());
     match t.as_str() {
         "" | "tcp" | "raw" | "none" => Ok(Transport::Tcp),
-        "ws" | "websocket" => Ok(Transport::Ws {
-            path: qp(query, "path").filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into()),
-            host: qp(query, "host")
+        "ws" | "websocket" => {
+            // `path` and `host` go into the HTTP Upgrade request VERBATIM, and
+            // a subscription body is attacker-controlled: a percent-decoded
+            // CR/LF let a link inject arbitrary headers (or a whole second
+            // request) into the handshake. Refuse control characters and
+            // spaces outright.
+            let bad = |s: &str| s.chars().any(|c| c.is_control() || c == ' ');
+            let path = qp(query, "path").filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
+            let host = qp(query, "host")
                 .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| host_fallback.to_string()),
-        }),
+                .unwrap_or_else(|| host_fallback.to_string());
+            if bad(&path) || bad(&host) {
+                return Err(format!("{}: ws path/host contains illegal characters", kind));
+            }
+            Ok(Transport::Ws { path, host })
+        }
         "grpc" => Err(format!("{}: grpc transport is not supported yet (tcp or ws only)", kind)),
         other => Err(format!("{}: transport \"{}\" is not supported yet (tcp or ws only)", kind, other)),
     }
@@ -281,7 +297,9 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
     let mut psk_b64 = String::new();
     let mut endpoint = String::new();
     let mut allowed_ips: Vec<String> = Vec::new();
-    let mut keepalive = 0u16;
+    // None = the key is absent (default 25 s, which is what keeps NAT
+    // mappings alive); Some(0) = the user explicitly disabled it
+    let mut keepalive: Option<u16> = None;
     let mut name = "WireGuard".to_string();
 
     // tolerant ini parse: `Key = value` inside sections (section names are
@@ -311,7 +329,9 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
             ("peer", "presharedkey") => psk_b64 = v,
             ("peer", "endpoint") => endpoint = v,
             ("peer", "allowedips") => allowed_ips = v.split(',').map(|s| s.trim().to_string()).collect(),
-            ("peer", "persistentkeepalive") => keepalive = v.parse().unwrap_or(25),
+            // an explicit `PersistentKeepalive = 0` means DISABLED: the old
+            // `unwrap_or(25)` + `.max(25)` silently turned it into 25
+            ("peer", "persistentkeepalive") => keepalive = v.parse().ok(),
             ("interface" | "peer", "name") | (_, "title") => name = v,
             _ => {}
         }
@@ -347,7 +367,7 @@ fn parse_wireguard(raw: &str) -> Result<Config, String> {
         preshared_key: if psk_b64.is_empty() { None } else { Some(key32(&psk_b64)?) },
         endpoint,
         allowed_ips,
-        keepalive: keepalive.max(25),
+        keepalive: keepalive.unwrap_or(25),
         address,
         dns,
     };
@@ -517,6 +537,24 @@ fn parse_socks(t: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_zero_and_ws_header_injection_are_refused() {
+        // ":0" parses as a u16 but can never be dialled: a subscription full
+        // of them used to import as "valid" configs
+        assert!(parse_config("vless://11111111-2222-3333-4444-555555555555@one.example.com:0?security=tls#S").is_err());
+        assert!(parse_config("trojan://pw@two.example.com:0#S").is_err());
+        assert!(parse_config("socks5://three.example.com:0#S").is_err());
+        // a percent-decoded CR/LF in the ws path / host used to inject
+        // headers into the HTTP Upgrade (the sub body is remote content)
+        let inj = "vless://11111111-2222-3333-4444-555555555555@one.example.com:443?security=tls&type=ws&path=%0d%0aX-Injected:%20foo#S";
+        assert!(parse_config(inj).is_err(), "CRLF in the ws path must be refused");
+        let inj2 = "vless://11111111-2222-3333-4444-555555555555@one.example.com:443?security=tls&type=ws&host=a%0d%0ab#S";
+        assert!(parse_config(inj2).is_err(), "CRLF in the ws host must be refused");
+        // a clean ws link still parses
+        let ok = parse_config("vless://11111111-2222-3333-4444-555555555555@one.example.com:443?security=tls&type=ws&path=/a&host=cdn.example.com#S").unwrap();
+        assert_eq!(ok.port, 443);
+    }
 
     const WG: &str = "[Interface]
 PrivateKey = yAnz5NF+lVGwA4xi9Lxk25NUCS3P8VoQApuYtBCUrm0=

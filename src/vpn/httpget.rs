@@ -76,6 +76,13 @@ fn parse_url(url: &str) -> Result<Url, String> {
     } else {
         format!("/{}", target)
     };
+    // `target` and `host` are written into the request line and the Host
+    // header VERBATIM, and a redirect `Location` is server-controlled: a
+    // CR/LF in either would inject headers (or smuggle a second request).
+    let bad = |s: &str| s.chars().any(|c| c.is_control() || c == ' ');
+    if bad(&target) || bad(&host) {
+        return Err("URL contains illegal characters".into());
+    }
     Ok(Url { https, host, port, target })
 }
 

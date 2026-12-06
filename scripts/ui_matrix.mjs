@@ -205,6 +205,28 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.click('#vpn svg');
   m = await msgs(p);
   check('chrome: vpn bolt sends vpntoggle', m.some((x) => x.cmd === 'vpntoggle'));
+  // the favorites star: click through the SVG icon, state follows the tab
+  await p.click('#fav svg');
+  m = await msgs(p);
+  check('chrome: star sends favtoggle', m.some((x) => x.cmd === 'favtoggle'), JSON.stringify(m.slice(-1)));
+  const star = await p.evaluate(() => {
+    window.JarChrome.setTabs([{ title: 'One', url: 'https://one.example', fav: true, loading: false }], 0);
+    const on = document.getElementById('fav').classList.contains('on');
+    const pressed = document.getElementById('fav').getAttribute('aria-pressed');
+    window.JarChrome.setTabs([{ title: 'One', url: 'https://one.example', fav: false, loading: true }], 0);
+    return {
+      on, pressed,
+      offAgain: !document.getElementById('fav').classList.contains('on'),
+      tabLoading: document.querySelector('.tab').classList.contains('loading'),
+      bar: document.getElementById('jload').classList.contains('on'),
+    };
+  });
+  check('chrome: the star lights up for a favorited tab', star.on && star.pressed === 'true', JSON.stringify(star));
+  check('chrome: the star goes out again', star.offAgain, JSON.stringify(star));
+  check('chrome: a loading tab gets the spinner class', star.tabLoading, JSON.stringify(star));
+  check('chrome: the loading bar shows while a tab loads', star.bar, JSON.stringify(star));
+  await p.evaluate(() => window.JarChrome.setTabs([
+    { title: 'One', url: 'https://one.example' }, { title: 'Two', url: 'https://two.example' }], 0));
   // tab strip: switch + close + middle click
   await p.click('.tab:nth-child(2) .t');
   m = await msgs(p);
@@ -291,11 +313,23 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   check('newtab: no stats line / path footer', quick.stats === 0 && quick.foot === 0, JSON.stringify(quick));
   // ... and what is left still renders: search, engine chips, tiles
   check('newtab: search box + engine chips still present', await p.evaluate(() => !!document.getElementById('q') && document.querySelectorAll('[data-cmd=engine]').length > 0));
+  // favorites: the seeded stars show up, and "See all" opens the page
+  const favs = await p.evaluate(() => ({
+    head: !!document.querySelector('.favhead'),
+    tiles: document.querySelectorAll('.tile.fav').length,
+    link: !!document.querySelector('.favhead [data-cmd=favorites]'),
+  }));
+  check('newtab: the favorites section renders', favs.head && favs.tiles > 0, JSON.stringify(favs));
+  if (favs.link) {
+    await p.click('.favhead [data-cmd=favorites]');
+    m = await msgs(p);
+    check('newtab: "See all" opens the favorites page', m.some((x) => x.cmd === 'favorites'), JSON.stringify(m.slice(-1)));
+  }
   // most-visited tiles
-  const tiles = await p.$$('.tile');
+  const tiles = await p.$$('.tile:not(.fav)');
   check('newtab: top-site tiles render', tiles.length > 0, String(tiles.length));
   if (tiles.length) {
-    await p.click('.tile');
+    await p.click('.tile:not(.fav)');
     m = await msgs(p);
     check('newtab: tile click navigates to the host', m.some((x) => x.cmd === 'navigate' && String(x.v).startsWith('https://')), JSON.stringify(m.slice(-1)));
   }
@@ -364,6 +398,20 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.click('[data-cmd=engine][data-engine=duckduckgo]');
   let m = await msgs(p);
   check('settings: engine chip fires', m.some((x) => x.cmd === 'engine' && x.engine === 'duckduckgo'));
+  // the theme card: light / dark / sync-with-the-OS, and sync is the default
+  const theme = await p.evaluate(() => {
+    const btns = [...document.querySelectorAll('[data-cmd=theme]')];
+    return {
+      values: btns.map((b) => b.getAttribute('data-v')),
+      on: btns.filter((b) => b.classList.contains('on')).map((b) => b.getAttribute('data-v')),
+    };
+  });
+  check('settings: three theme chips (light, dark, sync)',
+    JSON.stringify(theme.values) === JSON.stringify(['light', 'dark', 'sync']), JSON.stringify(theme));
+  check('settings: sync with the OS is the default', theme.on.length === 1 && theme.on[0] === 'sync', JSON.stringify(theme));
+  await p.click('[data-cmd=theme][data-v=sync]');
+  m = await msgs(p);
+  check('settings: the sync chip sends theme=sync', m.some((x) => x.cmd === 'theme' && x.v === 'sync'), JSON.stringify(m.slice(-1)));
   await p.click('[data-cmd=clearcookies]');
   m = await msgs(p);
   check('settings: clear cookies arms first', !m.some((x) => x.cmd === 'clearcookies'));
@@ -469,6 +517,57 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.evaluate(() => window.JarBrowser.suggest(null));
   check('suggest: suggest(null) removes', (await p.$('#jbsug')) === null);
   check('suggest: zero console errors', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// ------------------------------------------------------------- favorites
+{
+  const { p, errors, ctx } = await open('favorites.html');
+  const rows = await p.evaluate(() => document.querySelectorAll('.frow').length);
+  check('favorites: the starred pages are listed', rows > 0, String(rows));
+  // open a favorite
+  await p.click('.frow .open');
+  let m = await msgs(p);
+  check('favorites: clicking a row navigates', m.some((x) => x.cmd === 'navigate' && String(x.v).startsWith('http')), JSON.stringify(m.slice(-1)));
+  // remove (two-step confirm)
+  await p.click('.frow .btn.danger');
+  m = await msgs(p);
+  check('favorites: remove arms first (no ipc yet)', !m.some((x) => x.cmd === 'favremove'), JSON.stringify(m.slice(-1)));
+  await p.click('.frow .btn.danger');
+  m = await msgs(p);
+  check('favorites: the second click sends favremove', m.some((x) => x.cmd === 'favremove' && String(x.v).startsWith('http')), JSON.stringify(m.slice(-1)));
+  // filter
+  await p.fill('#filter', 'zzz-no-such-favorite');
+  const hidden = await p.evaluate(() => Array.from(document.querySelectorAll('.frow')).every((r) => r.style.display === 'none'));
+  check('favorites: the filter hides non-matching rows', hidden);
+  check('favorites: zero console errors', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// ------------------------------------------------- scrollbars (app-styled)
+{
+  const { p, errors, ctx } = await open('history.html');
+  const sb = await p.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement, '::-webkit-scrollbar');
+    const thumb = getComputedStyle(document.documentElement, '::-webkit-scrollbar-thumb');
+    return { width: cs.width, thumbBg: thumb.backgroundColor, thumbRadius: thumb.borderRadius };
+  });
+  check('scrollbars: the app styles the root scrollbar (12px, rounded thumb)',
+    sb.width === '12px' && parseFloat(sb.thumbRadius) > 0, JSON.stringify(sb));
+  // no page may set scrollbar-width/scrollbar-color: Chromium drops
+  // ::-webkit-scrollbar the moment one of them is present
+  const offenders = await p.evaluate(() => {
+    const bad = [];
+    for (const el of document.querySelectorAll('*')) {
+      const s = getComputedStyle(el);
+      if (s.scrollbarWidth !== 'auto' || s.scrollbarColor !== 'auto') {
+        bad.push((el.id || el.className || el.tagName) + ':' + s.scrollbarWidth);
+      }
+    }
+    return bad;
+  });
+  check('scrollbars: nothing overrides them with scrollbar-width/color', offenders.length === 0, offenders.join(','));
+  check('scrollbars: zero console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
 

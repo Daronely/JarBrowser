@@ -171,7 +171,7 @@ textarea::placeholder { color:#566070; }
 .btn.small { padding:7px 14px; font-size:12.5px; border-radius:10px; background:#131924; color:#c6d0dc;
   border:1px solid #262f3e; }
 .btn.small:hover { border-color:#3a4658; color:#f4f7fb; }
-.btn.small.primary { background:VARACC; color:#131318; border:none; font-weight:700; }
+.btn.small.primary { background:VARACC; color:VARON; border:none; font-weight:700; }
 .btn.small.ghost { color:#8b98ab; }
 .empty { color:#5d6980; font-size:.86rem; padding:12px 2px; }
 .auto { display:flex; align-items:center; gap:10px; margin-top:12px; color:#8b98ab; font-size:.84rem;
@@ -191,10 +191,6 @@ textarea::placeholder { color:#566070; }
 .peak { display:block; margin-top:4px; font-size:.68rem; color:#5d6980; font-weight:500; }
 "#;
 
-    let err_html = error
-        .map(|e| format!(r#"<div class="err">{}</div>"#, ui::esc(&e)))
-        .unwrap_or_default();
-
     format!(
         r#"{shell}<div class="vpnwrap">
   <h1>VPN</h1>
@@ -204,13 +200,13 @@ textarea::placeholder { color:#566070; }
   <div class="status">
     <span class="dot"></span>
     <div>
-      <h2>{state_label}</h2>
+      <h2 id="v-state">{state_label}</h2>
       <div class="sub">{name}{sep}{kind}</div>
     </div>
     <span class="grow"></span>
     <button class="btn disc" data-cmd="vpndisconnect" id="disc"{disc_dis}>Disconnect</button>
   </div>
-  {err_html}
+  <div class="err" id="v-err"{err_disp}>{err_html}</div>
 
   <div class="statgrid">
     <div class="stat"><div class="k">Ping</div><div class="v" id="v-ping">{ping}</div></div>
@@ -334,6 +330,21 @@ JarBrowser.bind(document);
       if (HIST.length > MAXH) HIST.shift();
       spark();
       var set = function (id, v) {{ var e = el(id); if (e) e.textContent = v; }};
+      // authoritative state: the section only re-renders on a state change,
+      // and a failed connect used to leave it on "Connecting…" forever
+      var LABELS = {{ connected: ['Connected', '#22c55e'], connecting: ['Connecting…', '#f59e0b'],
+                     error: ['Error', '#ef4444'] }};
+      var lbl = LABELS[st.state] || ['Off', '#9aa3b2'];
+      set('v-state', lbl[0]);
+      var dot = document.querySelector('.status .dot');
+      if (dot) dot.style.background = lbl[1];
+      var disc = document.getElementById('disc');
+      if (disc) disc.disabled = !(st.state === 'connected' || st.state === 'connecting');
+      var err = document.getElementById('v-err');
+      if (err) {{
+        if (st.error) {{ err.textContent = st.error; err.style.display = ''; }}
+        else {{ err.textContent = ''; err.style.display = 'none'; }}
+      }}
       set('v-ping', st.stats.ping_ms ? st.stats.ping_ms + ' ms' : '—');
       set('v-speed', f(st.stats.speed) + '/s');
       set('v-tx', f(st.stats.tx));
@@ -347,12 +358,14 @@ JarBrowser.bind(document);
 </script></body></html>"#,
         shell = ui::shell_dark("VPN — JarBrowser", accent, extra)
             .replace("VARSTATE", dot)
+            .replace("VARON", ui::on_accent(accent))
             .replace("VARACC", accent),
         state_label = state_label,
         name = ui::esc(&name),
         sep = if !name.is_empty() && !kind.is_empty() { " · " } else { "" },
         kind = ui::esc(&kind),
-        err_html = err_html,
+        err_html = ui::esc(error.as_deref().unwrap_or("")),
+        err_disp = if error.is_some() { "" } else { r#" style="display:none""# },
         ping = ping,
         speed = speed,
         up = up,

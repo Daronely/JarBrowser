@@ -61,8 +61,14 @@ pub fn init(bin_dir: &Path) -> Result<(), String> {
             LoadLibraryW(PCWSTR(wide(dll_path.to_string_lossy().as_ref()).as_ptr()));
 
         if module.is_err() {
-            // Maybe a stale/corrupt file: rewrite and retry once.
-            let _ = fs::write(&dll_path, EMBEDDED_LOADER);
+            // Maybe a stale/corrupt file: rewrite and retry once — ATOMICALLY,
+            // like above. `fs::write` truncates in place, so another jar
+            // starting at the same moment could LoadLibrary a half-written DLL
+            // (fatal at startup).
+            let tmp = bin_dir.join(format!("WebView2Loader.{}.retry.tmp", std::process::id()));
+            if fs::write(&tmp, EMBEDDED_LOADER).is_ok() && fs::rename(&tmp, &dll_path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
             module = LoadLibraryW(PCWSTR(wide(dll_path.to_string_lossy().as_ref()).as_ptr()));
         }
 

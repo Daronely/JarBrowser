@@ -32,6 +32,7 @@ for src, dst in [
     ("launcher-vpn", "shot-vpn-launcher"),
     ("launcher-settings", "shot-settings-launcher"),
     ("newtab", "shot-newtab"),
+    ("favorites", "shot-favorites"),
     ("newtab-dark", "shot-newtab-dark"),
     ("history", "shot-history"),
     ("vault", "shot-vault"),

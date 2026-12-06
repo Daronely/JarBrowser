@@ -82,10 +82,11 @@ pub struct Settings {
     #[serde(default)]
     pub vpn_sub_url: String,
     /// How this installation reaches the internet: "system" (the OS decides —
-    /// system VPN / system proxy / PAC all honoured), "direct" (no VPN at all:
-    /// the app's local proxy dials out directly and the webviews ignore the
-    /// OS proxy) or "tunnel" (the app's own VPN config routes this browser).
-    /// Unknown values fall back to "direct" (what the app always did).
+    /// system VPN / system proxy, chained through the OS proxy when there is
+    /// one), "direct" (no VPN at all: the app's local proxy dials out directly
+    /// and the webviews ignore the OS proxy) or "tunnel" (the app's own VPN
+    /// config routes this browser). Unknown values fall back to "direct"
+    /// (what the app always did).
     #[serde(default = "default_net_mode")]
     pub net_mode: String,
     /// jar color the LAUNCHER's own exe icon should get on the next start.
@@ -132,13 +133,6 @@ impl NetMode {
             "tunnel" => Some(NetMode::Tunnel),
             _ => None,
         }
-    }
-
-    /// Does this mode put our local proxy in front of every webview? Only
-    /// "system" leaves the webviews alone (and needs a restart to switch to
-    /// or from, because the proxy endpoint is baked into every window).
-    pub fn uses_local_proxy(self) -> bool {
-        !matches!(self, NetMode::System)
     }
 }
 
@@ -199,7 +193,9 @@ pub struct Config {
     pub color: usize,
     #[serde(default)]
     pub created: u64,
-    /// UI theme for this jar's internal pages: "light" (default) or "dark".
+    /// UI theme for this jar's internal pages: "light", "dark" or "sync"
+    /// (follow the operating system — the default, and what an empty value
+    /// means). See `App::theme_pref` / `App::theme`.
     #[serde(default)]
     pub theme: String,
 }
@@ -254,6 +250,23 @@ pub struct HistoryEntry {
 
 /// Cap for history.json — keeps the file small and the page fast.
 pub const HISTORY_CAP: usize = 2000;
+
+// ---------------------------------------------------------------- favorites
+
+/// One starred page, kept per jar in profile/favorites.json.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Favorite {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub added: u64,
+}
+
+/// Cap for favorites.json.
+pub const FAVORITES_CAP: usize = 500;
 
 // ---------------------------------------------------------------- instance
 
@@ -380,17 +393,36 @@ impl App {
 
     // ---- theme ----
 
-    /// this jar's UI theme ("light" or "dark"; empty = light for back-compat)
-    pub fn theme(&self) -> &'static str {
+    /// What the user picked for this jar: "light", "dark" or "sync" (follow
+    /// the OS). An empty / unknown config value means "sync" — that is the
+    /// default for a fresh install AND for every jar created before themes
+    /// existed, so a new jar looks like the rest of the desktop.
+    pub fn theme_pref(&self) -> &'static str {
         match self.config().theme.as_str() {
             "dark" => "dark",
-            _ => "light",
+            "light" => "light",
+            _ => "sync",
         }
     }
 
+    /// The theme this jar's pages are actually rendered with: the preference,
+    /// with "sync" resolved against the operating system.
+    pub fn theme(&self) -> &'static str {
+        match self.theme_pref() {
+            "dark" => "dark",
+            "light" => "light",
+            _ => os_theme(),
+        }
+    }
+
+    /// Persist a theme choice. Anything that is not "dark"/"light" is "sync".
     pub fn set_theme(&self, theme: &str) {
         let mut c = self.config();
-        c.theme = if theme == "dark" { "dark".into() } else { "light".into() };
+        c.theme = match theme {
+            "dark" => "dark".into(),
+            "light" => "light".into(),
+            _ => "sync".into(),
+        };
         let _ = save_config(&self.root, &self.name, &c, true);
     }
 
@@ -539,6 +571,56 @@ impl App {
         let _ = write_json_atomic(&self.profile.join("history.json"), &Vec::<HistoryEntry>::new());
     }
 
+    // ---- favorites (starred pages) ----
+
+    pub fn favorites(&self) -> Vec<Favorite> {
+        read_json(&self.profile.join("favorites.json")).unwrap_or_default()
+    }
+
+    pub fn favorites_save(&self, v: &Vec<Favorite>) {
+        let _ = write_json_atomic(&self.profile.join("favorites.json"), v);
+    }
+
+    /// Is `url` starred? Compared on the trimmed URL — the omnibox, the tab
+    /// and the favorites page must all agree on what "the same page" is.
+    pub fn is_favorite(&self, url: &str) -> bool {
+        let u = url.trim();
+        !u.is_empty() && self.favorites().iter().any(|f| f.url == u)
+    }
+
+    /// Star / unstar `url`. Returns the NEW state (true = starred). Only
+    /// http(s) pages can be starred — an internal page has no URL to reopen.
+    pub fn favorite_toggle(&self, url: &str, title: &str) -> bool {
+        let url = url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return false;
+        }
+        let mut v = self.favorites();
+        if let Some(i) = v.iter().position(|f| f.url == url) {
+            v.remove(i);
+            self.favorites_save(&v);
+            return false;
+        }
+        let host = host_of(url);
+        let title = if title.trim().is_empty() { host.clone() } else { title.trim().to_string() };
+        v.insert(0, Favorite { url: url.to_string(), title, host, added: now() });
+        v.truncate(FAVORITES_CAP);
+        self.favorites_save(&v);
+        true
+    }
+
+    pub fn favorite_remove(&self, url: &str) -> bool {
+        let url = url.trim();
+        let mut v = self.favorites();
+        let before = v.len();
+        v.retain(|f| f.url != url);
+        if v.len() == before {
+            return false;
+        }
+        self.favorites_save(&v);
+        true
+    }
+
     // ---- logs ----
 
     pub fn log(&self, msg: &str) {
@@ -559,7 +641,167 @@ impl App {
     }
 }
 
+// ---------------------------------------------------------------- OS theme
+
+/// What the operating system asks applications to use: "dark" or "light".
+///
+/// Read at most every couple of seconds (a page render asks for it, and a
+/// theme switch in the OS should be picked up on the next navigation without
+/// a restart), and cached so a render never pays for a registry / gsettings
+/// round trip. `JARB_OS_THEME=dark|light` overrides it (handy for tests and
+/// for a desktop that lies about its theme).
+pub fn os_theme() -> &'static str {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    // the override is read on EVERY call (it is cheap, and a test — or a
+    // user — must be able to flip it without waiting out the cache)
+    if let Ok(v) = std::env::var("JARB_OS_THEME") {
+        return if v.eq_ignore_ascii_case("dark") { "dark" } else { "light" };
+    }
+    static CACHE: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((v, at)) = *g {
+            if at.elapsed() < Duration::from_secs(3) {
+                return v;
+            }
+        }
+    }
+    let v = detect_os_theme();
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((v, Instant::now()));
+    }
+    v
+}
+
+fn detect_os_theme() -> &'static str {
+    if let Ok(v) = std::env::var("JARB_OS_THEME") {
+        return if v.eq_ignore_ascii_case("dark") { "dark" } else { "light" };
+    }
+    #[cfg(windows)]
+    {
+        // HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize
+        //   AppsUseLightTheme (DWORD): 0 = dark, 1 = light
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+            REG_VALUE_TYPE, RRF_RT_REG_DWORD,
+        };
+        let sub: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = "AppsUseLightTheme".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut key = HKEY::default();
+        let opened = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut key).is_ok()
+        };
+        if opened {
+            let mut value = 1u32;
+            let mut cb = std::mem::size_of::<u32>() as u32;
+            let mut ty = REG_VALUE_TYPE(0);
+            let ok = unsafe {
+                RegGetValueW(
+                    key,
+                    PCWSTR(std::ptr::null()),
+                    PCWSTR(name.as_ptr()),
+                    RRF_RT_REG_DWORD,
+                    Some(&mut ty),
+                    Some(&mut value as *mut u32 as *mut std::ffi::c_void),
+                    Some(&mut cb),
+                )
+                .is_ok()
+            };
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            if ok {
+                return if value == 0 { "dark" } else { "light" };
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // 1. an explicit GTK theme override (GTK_THEME=Adwaita:dark)
+        if let Ok(t) = std::env::var("GTK_THEME") {
+            if t.to_ascii_lowercase().contains("dark") {
+                return "dark";
+            }
+        }
+        // 2. GNOME / Cinnamon / Budgie: the freedesktop color-scheme key
+        let gsettings = |key: &str| -> Option<String> {
+            let out = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.interface", key])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+        };
+        if let Some(scheme) = gsettings("color-scheme") {
+            if scheme.contains("dark") {
+                return "dark";
+            }
+            if scheme.contains("light") {
+                return "light";
+            }
+        }
+        // 3. the GTK theme name itself (Xfce / KDE with a GTK theme, …)
+        if let Some(theme) = gsettings("gtk-theme") {
+            if theme.contains("dark") {
+                return "dark";
+            }
+        }
+    }
+    "light"
+}
+
 // ---------------------------------------------------------------- instances (exe scanning / creation)
+
+/// Is `path` a candidate family exe (what `list_instances` scans)?
+/// Windows: any `.exe`; Linux: an extension-less file.
+fn is_family_candidate(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("exe")) == Some(true)
+        || (cfg!(not(windows)) && path.extension().is_none())
+}
+
+/// The exe of the jar called `name`, wherever it sits in `jars_dir`.
+/// A jar copied in by hand can have a file name whose stem is not the
+/// sanitized jar name ("My Jar.exe" -> jar "My_Jar"): the profile, the
+/// registry entry and the jar's own identity all use the sanitized name, so
+/// resolving the exe by scanning is what keeps delete / rename / recolor
+/// pointed at the right file.
+pub fn resolve_jar_exe(app: &App, name: &str) -> Option<PathBuf> {
+    let direct = exe_file(&app.jars_dir, name);
+    if direct.exists() {
+        return Some(direct);
+    }
+    let rd = fs::read_dir(&app.jars_dir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !is_family_candidate(&p) {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if stem == name || sanitize(stem) == name {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// A jar name that can never be a path: no separators, no `..`, no drive.
+fn valid_jar_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
+}
 
 /// Every family exe in `app.jars_dir`, self included, sorted by name.
 pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
@@ -578,16 +820,20 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
     if let Ok(rd) = fs::read_dir(&app.jars_dir) {
         for e in rd.flatten() {
             let path = e.path();
-            let is_family = path.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("exe")) == Some(true)
-                || (cfg!(not(windows)) && path.extension().is_none() && path.is_file());
-            if !is_family {
+            if !is_family_candidate(&path) {
                 continue;
             }
             let stem = match path.file_stem().and_then(|s| s.to_str()) {
                 Some(s) if !s.is_empty() => s.to_string(),
                 _ => continue,
             };
-            if stem.eq_ignore_ascii_case(&app.name) {
+            // the jar's identity is the SANITIZED stem: that is the profile
+            // folder it reads, the registry key it uses and the name it shows
+            // in its own window. Listing the raw stem made a hand-copied
+            // "My Jar.exe" look like a jar whose profile was empty (and made
+            // Delete remove the wrong folder).
+            let name = sanitize(&stem);
+            if name.eq_ignore_ascii_case(&app.name) {
                 continue; // self already listed
             }
             if !marker_present(&path) {
@@ -601,26 +847,43 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
                 // the launcher exe is unmarked BY DESIGN (that is how a jar
                 // tells itself apart from the launcher), and the registry has
                 // a color entry for it too — never treat it as a damaged jar
-                if stem.eq_ignore_ascii_case("JarBrowser") || !reg.contains_key(&stem) {
+                if stem.eq_ignore_ascii_case("JarBrowser")
+                    || !(reg.contains_key(&name) || reg.contains_key(&stem))
+                {
                     continue;
                 }
                 app.log(&format!(
                     "instance {} has no family marker — listed from the registry, repairing",
-                    stem
+                    name
                 ));
                 if let Err(e) = ensure_marker(&path) {
-                    app.log(&format!("could not repair {}: {}", stem, e));
+                    app.log(&format!("could not repair {}: {}", name, e));
                 }
             }
-            let created = reg
-                .get(&stem)
+            let entry = reg.get(&name).or_else(|| reg.get(&stem));
+            let created = entry
                 .and_then(|v| v.get("created"))
                 .and_then(|c| c.as_u64())
                 .unwrap_or(0);
+            // READ-ONLY color lookup. `color_for` takes the registry lock and
+            // rewrites instances.json on every call, and this function runs on
+            // the UI thread twice a second (focus + the shelf watcher) — the
+            // write also changed instances.json's mtime, which the shelf
+            // fingerprint hashes, so the launcher reloaded (and ate clicks)
+            // forever. A jar with no entry anywhere still gets one minted, so
+            // its card and its window agree on the color.
+            let color = match entry
+                .and_then(|v| v.get("color"))
+                .and_then(|c| c.as_u64())
+                .map(|c| (c % 16) as usize)
+            {
+                Some(c) => c,
+                None => app.color_for(&name),
+            };
             out.push(InstanceInfo {
-                color: app.color_for(&stem),
-                name: stem.clone(),
-                data_dir: app.root.join("profiles").join(&stem),
+                color,
+                name,
+                data_dir: app.root.join("profiles").join(sanitize(&stem)),
                 exe_path: path,
                 created,
             });
@@ -652,6 +915,15 @@ pub fn shelf_signature(app: &App) -> u64 {
     }
     if let Ok(rd) = fs::read_dir(&app.jars_dir) {
         for e in rd.flatten() {
+            // ONLY family candidates: the registry (instances.json), its lock
+            // file and the atomic-write temp files live in this same folder
+            // when jars_dir == root, and hashing THEIR mtimes made the
+            // fingerprint change on every registry write — which happens on
+            // every list_instances call — so the launcher reloaded itself
+            // every two seconds and ate the user's clicks.
+            if !is_family_candidate(&e.path()) {
+                continue;
+            }
             if let Ok(m) = e.metadata() {
                 if let Ok(t) = m.modified() {
                     if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
@@ -746,10 +1018,11 @@ pub fn delete_instance(app: &App, name: &str) -> Result<(), String> {
     if name.eq_ignore_ascii_case(&app.name) {
         return Err("The launcher cannot delete itself.".into());
     }
-    let exe = exe_file(&app.jars_dir, name);
-    if !exe.exists() {
-        return Err(format!("\"{}\" not found.", name));
+    // the name arrives from IPC: never let it walk out of the jars folder
+    if !valid_jar_name(name) {
+        return Err(format!("\"{}\" is not a jar name.", name));
     }
+    let exe = resolve_jar_exe(app, name).ok_or_else(|| format!("\"{}\" not found.", name))?;
     fs::remove_file(&exe).map_err(|e| format!("Could not delete the exe: {}", e))?;
     // drop the registry entry FIRST: a failing data-folder wipe used to leave
     // a ghost entry behind (the jar stayed listed, recolorable but missing)
@@ -775,6 +1048,9 @@ pub fn rename_instance(
     if old.eq_ignore_ascii_case(&app.name) {
         return Err("The launcher cannot rename itself.".into());
     }
+    if !valid_jar_name(old) {
+        return Err(format!("\"{}\" is not a jar name.", old));
+    }
     let want = sanitize(new);
     if want != new {
         return Err("Name may only use letters, numbers, - and _".into());
@@ -791,10 +1067,7 @@ pub fn rename_instance(
         return Err(format!("\"{}\" is already taken by another browser.", want));
     }
 
-    let old_exe = exe_file(&app.jars_dir, old);
-    if !old_exe.exists() {
-        return Err(format!("\"{}\" not found.", old));
-    }
+    let old_exe = resolve_jar_exe(app, old).ok_or_else(|| format!("\"{}\" not found.", old))?;
     // a leftover profile folder (deleted jar, hand-copied profile) must NEVER
     // be silently wiped and inherited: that handed the renamed jar another
     // jar's passwords and history
@@ -901,10 +1174,10 @@ pub fn set_instance_color(
         app.log(&format!("launcher recolored itself -> {}", c));
         return Ok(());
     }
-    let exe = exe_file(&app.jars_dir, name);
-    if !exe.exists() {
-        return Err(format!("\"{}\" not found.", name));
+    if !valid_jar_name(name) {
+        return Err(format!("\"{}\" is not a jar name.", name));
     }
+    let exe = resolve_jar_exe(app, name).ok_or_else(|| format!("\"{}\" not found.", name))?;
     // a failed icon swap must never leave the jar unmarked (invisible in the
     // launcher) — report the icon error only after the marker is safe
     let icon_err = icon_swapper(&exe, c).err();
@@ -944,14 +1217,32 @@ pub fn host_of(url: &str) -> String {
         .or_else(|| u.strip_prefix("https:"))
         .or_else(|| u.strip_prefix("http:"))
         .unwrap_or(u);
-    // drop any userinfo: "https://user:pw@host/x" used to yield "user", so the
-    // vault/history/site stats were keyed by the wrong name
-    let u = match u.rfind('@') {
-        Some(i) => &u[i + 1..],
-        None => u,
+    // The AUTHORITY ends at the first / ? # — and only inside it may an '@'
+    // introduce userinfo. Cutting the userinfo first (rfind('@') over the
+    // whole remainder, path included) let a page forge the host it is keyed
+    // under: "https://evil.tld/x@victim.com" used to yield "victim.com", so
+    // the vault autofilled the victim's login into the attacker's document
+    // and history / site stats were filed under the wrong site.
+    let authority = u.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = match authority.rfind('@') {
+        Some(i) => &authority[i + 1..],
+        None => authority,
     };
-    let host = u.split(['/', ':', '?', '#']).next().unwrap_or("");
-    host.trim_start_matches("www.").to_lowercase()
+    // port: an IPv6 literal keeps its colons, so only strip a trailing :port
+    let host = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => authority,
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    // strip ONE leading "www." — and only when something is left that still
+    // looks like a host. (`trim_start_matches` stripped repeats, so
+    // "www.www.a.com" became "a.com", and a host literally named "www.com"
+    // collapsed to the bare TLD "com".)
+    let host = match host.strip_prefix("www.") {
+        Some(rest) if rest.contains('.') => rest,
+        _ => host,
+    };
+    host.to_lowercase()
 }
 
 /// The omnibox decision: URL vs web search.
@@ -1403,9 +1694,12 @@ pub fn marker_present(path: &Path) -> bool {
 // So each document proves its hotkeys with a process-wide one-time pad that
 // lives only inside the injected closure (never on `window`) and is handed
 // out by `ui::user_js()`:
-//     t = pad[(n - 1) % 64] ^ (n & 0xff)      n rises per document id
-// A page that patches `window.ipc` can read one (n, t) pair, but the pad byte
-// for the NEXT n is unknown to it, and a replayed pair is rejected below.
+//     idx = (n - 1 + sid_sum) % 64            sid_sum = sum of sid bytes % 64
+//     t   = pad[idx] ^ (n & 0xff)             n = 1, 2, 3, … per document
+// and Rust requires STRICT SUCCESSION: the first proof of a document must be
+// n = 1 and every later one exactly last + 1. Reading one (n, t) pair from a
+// patched `window.ipc` therefore buys nothing — the pad byte for the next n
+// is unknown, and a skipped or replayed n is refused.
 
 static HOTKEY_PAD: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
 static HOTKEY_SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
@@ -1425,13 +1719,21 @@ pub fn hotkey_pad_hex() -> String {
     hotkey_pad().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// The pad byte a document must use for its n-th hotkey. MUST match
+/// `hkProof()` in `ui::USER_JS` byte for byte.
+pub fn hotkey_token_byte(sid: &str, n: u64) -> u8 {
+    let sum: usize = sid.bytes().map(|b| b as usize).sum();
+    let idx = ((n as usize).wrapping_sub(1).wrapping_add(sum)) % 64;
+    hotkey_pad()[idx] ^ (n as u8)
+}
+
 /// Verify one hotkey proof. `sid` identifies the document (so two tabs can
-/// each keep their own counter), `n` must rise monotonically per document.
+/// each keep their own counter), `n` must rise by exactly one per document.
 pub fn hotkey_token_ok(sid: &str, n: u64, t: &str) -> bool {
     if sid.is_empty() || sid.len() > 64 || n == 0 || t.len() != 2 {
         return false;
     }
-    let want = hotkey_pad()[((n - 1) % 64) as usize] ^ (n as u8);
+    let want = hotkey_token_byte(sid, n);
     match u8::from_str_radix(t, 16) {
         Ok(got) if got == want => {}
         _ => return false,
@@ -1442,12 +1744,16 @@ pub fn hotkey_token_ok(sid: &str, n: u64, t: &str) -> bool {
         seen.clear(); // bounded: a long session must not grow this forever
     }
     match seen.get_mut(sid) {
-        Some(last) if n <= *last => false, // replay
+        // strict succession: a gap or a replay is a forgery attempt
+        Some(last) if n != *last + 1 => false,
         Some(last) => {
             *last = n;
             true
         }
         None => {
+            if n != 1 {
+                return false; // a fresh document must start at 1
+            }
             seen.insert(sid.to_string(), n);
             true
         }
@@ -1474,26 +1780,29 @@ mod tests {
 
     #[test]
     fn hotkey_tokens_reject_forgeries_and_replays() {
-        let pad = hotkey_pad_hex();
-        let tok = |n: u64| -> String {
-            let b = u8::from_str_radix(&pad[(((n - 1) % 64) * 2) as usize..][..2], 16).unwrap()
-                ^ (n as u8);
-            format!("{:02x}", b)
-        };
+        let tok = |sid: &str, n: u64| -> String { format!("{:02x}", hotkey_token_byte(sid, n)) };
         // a forged post without a proof, or with a wrong one, is refused
         assert!(!hotkey_token_ok("doc-a", 1, ""));
         assert!(!hotkey_token_ok("doc-a", 1, "zz"));
-        assert!(!hotkey_token_ok("", 1, &tok(1)));
-        assert!(!hotkey_token_ok("doc-a", 0, &tok(1)));
+        assert!(!hotkey_token_ok("", 1, &tok("doc-a", 1)));
+        assert!(!hotkey_token_ok("doc-a", 0, &tok("doc-a", 1)));
         // the real sequence is accepted, and each n only once
-        assert!(hotkey_token_ok("doc-a", 1, &tok(1)));
-        assert!(!hotkey_token_ok("doc-a", 1, &tok(1)));
-        assert!(hotkey_token_ok("doc-a", 2, &tok(2)));
+        assert!(hotkey_token_ok("doc-a", 1, &tok("doc-a", 1)));
+        assert!(!hotkey_token_ok("doc-a", 1, &tok("doc-a", 1)));
+        assert!(hotkey_token_ok("doc-a", 2, &tok("doc-a", 2)));
         // another document keeps its own counter
-        assert!(hotkey_token_ok("doc-b", 1, &tok(1)));
+        assert!(hotkey_token_ok("doc-b", 1, &tok("doc-b", 1)));
         // and a proof for one n cannot be reused for the next one
-        assert!(!hotkey_token_ok("doc-a", 3, &tok(2)));
-        assert!(hotkey_token_ok("doc-a", 3, &tok(3)));
+        assert!(!hotkey_token_ok("doc-a", 3, &tok("doc-a", 2)));
+        assert!(hotkey_token_ok("doc-a", 3, &tok("doc-a", 3)));
+        // a page that observed ONE genuine pair learns pad[idx] for that n and
+        // nothing else: it cannot skip ahead, cannot start a fresh sid at an
+        // arbitrary n, and cannot replay
+        let observed = tok("doc-a", 3);
+        assert!(!hotkey_token_ok("doc-a", 4, &observed), "replayed pair");
+        assert!(!hotkey_token_ok("doc-a", 5, &observed), "skipped n");
+        assert!(!hotkey_token_ok("doc-c", 3, &observed), "fresh sid at n=3");
+        assert!(!hotkey_token_ok("doc-c", 1, &observed), "fresh sid with a stale pair");
     }
 
     /// Tests mutate process-wide env (JARBROWSER_HOME) — serialize them so
@@ -1587,28 +1896,70 @@ mod tests {
         assert_eq!(NetMode::parse("tunnel"), Some(NetMode::Tunnel));
         assert_eq!(NetMode::parse("system"), Some(NetMode::System));
         assert_eq!(NetMode::parse("nonsense"), None);
-        // "system" is the only mode that leaves the webviews unproxied
-        assert!(!NetMode::System.uses_local_proxy());
-        assert!(NetMode::Direct.uses_local_proxy());
-        assert!(NetMode::Tunnel.uses_local_proxy());
         for m in [NetMode::System, NetMode::Direct, NetMode::Tunnel] {
             assert_eq!(NetMode::parse(m.as_str()), Some(m));
         }
     }
 
     #[test]
-    fn theme_persists_per_jar() {
+    fn theme_syncs_with_the_os_by_default() {
         let _g = env_lock();
         let dir = temp_root("theme-test");
         let app = App::init(dir.join("JarBrowser"));
-        assert_eq!(app.theme(), "light"); // back-compat: missing field = light
+        // a jar with no theme choice follows the operating system
+        assert_eq!(app.theme_pref(), "sync");
+        std::env::set_var("JARB_OS_THEME", "dark");
+        assert_eq!(os_theme(), "dark");
+        assert_eq!(app.theme(), "dark", "sync must resolve to the OS theme");
+        std::env::set_var("JARB_OS_THEME", "light");
+        assert_eq!(os_theme(), "light");
+        assert_eq!(app.theme(), "light");
+        // an explicit choice wins over the OS
         app.set_theme("dark");
+        assert_eq!(app.theme_pref(), "dark");
         assert_eq!(app.theme(), "dark");
         // a fresh App on the same identity reads it back from disk
         let app2 = App::init(dir.join("JarBrowser"));
-        assert_eq!(app2.theme(), "dark");
-        app.set_theme("nonsense"); // unknown value falls back to light
-        assert_eq!(app.theme(), "light");
+        assert_eq!(app2.theme_pref(), "dark");
+        // and back to sync
+        app.set_theme("sync");
+        assert_eq!(app.theme_pref(), "sync");
+        app.set_theme("nonsense"); // unknown value = sync
+        assert_eq!(app.theme_pref(), "sync");
+        std::env::remove_var("JARB_OS_THEME");
+    }
+
+    #[test]
+    fn favorites_toggle_dedupe_and_remove() {
+        let _g = env_lock();
+        let dir = temp_root("favorites-test");
+        let app = App::init(dir.join("JarBrowser"));
+        assert!(app.favorites().is_empty());
+        assert!(!app.is_favorite("https://example.com/a"));
+        assert!(app.favorite_toggle("https://example.com/a", "A"));
+        assert!(app.is_favorite("https://example.com/a"));
+        assert_eq!(app.favorites().len(), 1);
+        assert_eq!(app.favorites()[0].host, "example.com");
+        assert_eq!(app.favorites()[0].title, "A");
+        // toggling again removes it
+        assert!(!app.favorite_toggle("https://example.com/a", "A"));
+        assert!(app.favorites().is_empty());
+        // an empty title falls back to the host
+        app.favorite_toggle("https://example.com/b", "  ");
+        assert_eq!(app.favorites()[0].title, "example.com");
+        // only real pages can be starred
+        assert!(!app.favorite_toggle("", "x"));
+        assert!(!app.favorite_toggle("about:blank", "x"));
+        assert_eq!(app.favorites().len(), 1);
+        // newest first, and remove by url
+        app.favorite_toggle("https://other.org/", "O");
+        assert_eq!(app.favorites()[0].url, "https://other.org/");
+        assert!(app.favorite_remove("https://example.com/b"));
+        assert!(!app.favorite_remove("https://example.com/b"));
+        assert_eq!(app.favorites().len(), 1);
+        // survives a fresh App on the same profile
+        let app2 = App::init(dir.join("JarBrowser"));
+        assert_eq!(app2.favorites().len(), 1);
     }
 
     #[test]
@@ -1630,6 +1981,36 @@ mod tests {
         let _ = create_instance(&app, Some("Mint9"), Some(3)).unwrap();
         let s3 = shelf_signature(&app);
         assert_ne!(s1, s3, "must change after a new jar");
+    }
+
+    #[test]
+    fn hand_copied_jar_is_listed_under_its_sanitized_name() {
+        let _g = env_lock();
+        let dir = temp_root("rawstem-test");
+        let lp = dir.join("JarBrowser");
+        fs::write(&lp, MARKER).unwrap();
+        let app = App::init(lp);
+        // a jar copied in by hand with a name the app would never mint
+        let raw = exe_file(&app.jars_dir, "My Jar");
+        let mut d = b"MZfake".to_vec();
+        d.extend_from_slice(MARKER);
+        fs::write(&raw, d).unwrap();
+        // the jar's own identity is the sanitized stem…
+        let jar = App::init(raw.clone());
+        assert_eq!(jar.name, "My_Jar");
+        // …and so is the card, its profile folder and its registry key
+        let listed = list_instances(&app);
+        let info = listed.iter().find(|i| i.name == "My_Jar").expect("listed");
+        assert_eq!(info.data_dir, app.root.join("profiles").join("My_Jar"));
+        assert_eq!(info.exe_path, raw);
+        // delete resolves the exe through the scan (exe_file(jars_dir, name)
+        // would have missed it and left the profile behind)
+        delete_instance(&app, "My_Jar").unwrap();
+        assert!(!raw.exists());
+        assert!(!app.root.join("profiles").join("My_Jar").exists());
+        // a name that is really a path is refused outright
+        assert!(delete_instance(&app, "..\\..\\Windows\\System32\\foo").is_err());
+        assert!(delete_instance(&app, "../escape").is_err());
     }
 
     #[test]
@@ -1668,6 +2049,15 @@ mod tests {
         assert_eq!(host_of("https://mail.google.com/u/0/#inbox"), "mail.google.com");
         assert_eq!(host_of("example.com"), "example.com");
         assert_eq!(host_of(""), "");
+        // an '@' in the PATH must not forge the host (this made the vault
+        // autofill a victim's login into an attacker's document)
+        assert_eq!(host_of("https://evil.tld/x@victim.com"), "evil.tld");
+        assert_eq!(host_of("https://evil.tld/?next=a@b.com"), "evil.tld");
+        // only ONE "www." is stripped
+        assert_eq!(host_of("https://www.www.a.com/"), "www.a.com");
+        assert_eq!(host_of("https://www.com/"), "www.com");
+        // IPv6 literals survive
+        assert_eq!(host_of("http://[::1]:8080/x"), "::1");
     }
 
     #[test]
@@ -1702,11 +2092,14 @@ mod tests {
     fn rename_and_recolor_pipeline() {
         let _g = env_lock();
         use std::fs;
-        let tmp = std::env::temp_dir().join("jbl_rename_test");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("sandbox")).unwrap();
+        // a sandbox root of its own: this test used to inherit whatever
+        // JARBROWSER_HOME the previous test leaked (or the user's REAL data
+        // root on Linux), so it created jars in a live installation
+        let dir = temp_root("rename-test");
+        let tmp = dir.join("sandbox");
+        fs::create_dir_all(&tmp).unwrap();
         let mk = |n: &str| {
-            let p = exe_file(&tmp.join("sandbox"), n);
+            let p = exe_file(&tmp, n);
             let mut d = b"MZfake".to_vec();
             d.extend_from_slice(MARKER);
             fs::write(&p, d).unwrap();
@@ -1714,7 +2107,6 @@ mod tests {
         };
         mk("Zephyr42");
         let lp = mk("JarBrowser");
-        std::env::set_var("LOCALAPPDATA", tmp.join("fallback"));
         let app = App::init(lp);
 
         let inst = create_instance(&app, Some("Bolt7"), Some(4)).unwrap();
