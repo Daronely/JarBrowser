@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.9.127 | **"No internet / not responding" — the always-on local proxy was dead.** Its listeners were bound on a throwaway runtime and the accept loops ran on the VPN runtime, so `accept()` never became ready and every page hung (v4.9.119..v4.9.123). The binds now happen on the runtime that drives them, and `Inbound::self_test` (both front-ends, end to end, bounded at 5 s) gates the feature: if the proxy cannot move bytes, the app browses directly. Consequence: the v4.9.120 "WebKitGTK cancels loads with a proxy" diagnosis was wrong (its probes hit the dead listener) — Linux uses the proxy again and **VPN routing works on Linux**. |
 | 4.9.123 | **A new jar must show up in the launcher.** The family marker is the jar's membership check and the Windows icon swap rewrites the exe, so: `ensure_marker()` (verify + append + retry) runs after every copy/swap/rename, `create_instance` verifies its own result, a failed swap is logged and the jar is **resealed** from the launcher exe, `swap_icon` no longer double-closes its resource handle and returns an error if the marker cannot be restored, and a *registered* jar whose marker read fails is listed + repaired (the launcher exe is unmarked by design and is excluded). Also: the new-tab "+" moved OUT of the scrolling tab strip (Chromium draws a scrollbar under it because `scrollbar-width` overrides `::-webkit-scrollbar`; the strip is now `scrollbar-width:none`), and the start page lost its button row / stats / footer. |
 | 4.9.120 | **Linux can browse again.** v4.9.119 handed the new local proxy to every webview on every platform, and WebKitGTK cancels every page load when a proxy is configured — Linux got a browser that showed the URL and nothing else. `proxy_config()` is now Windows-only, the listener still runs, and a Linux connect says the tunnel is up but the window browses directly. See history.md for the probe table (socks5 / http / env-var proxy all blank, proxy never dialled) and the cache-busting rule. |
 | 4.9.119 | **The liquid release** — a frameless window with our own caption row (brand · tabs · `+` · drag · min/max/close), real site favicons in the tabs, a liquid-glass UI pass, the theme switch moved into Settings, and `Jar.exe <url>` to open a link in a jar. The big fix: **every webview must be built with the SAME proxy options** — the "VPN on → white page, no new tab" bug was WebView2 refusing a second environment for the same user-data folder with different `--proxy-server` args. There is now ONE local proxy per process (bound before the first webview) whose route is switched internally, so a connect/disconnect never rebuilds a tab. Linux gets its HTTP front-end (WebKitGTK cancels loads on a `socks5://` proxy), plus WireGuard handshake retransmit, boringtun queue flush, WS control-frame cap, `e.code` hotkeys, dark-theme form colors, favicons. See history.md. |
@@ -186,17 +187,23 @@ because it does:
   `Route::Direct` / `Route::Tunnel` is a value the accept loops read per
   connection. Connect/disconnect therefore never touches a webview (no page
   reload, no tab rebuild) and can never break tab creation.
-- **NEVER give a Linux webview a proxy — it breaks browsing completely.**
-  WebKitGTK cancels *every* page load the moment any proxy is configured: the
-  load dies before a socket to the proxy is even opened. Verified with wry's
-  `ProxyConfig::Socks5`, wry's `ProxyConfig::Http`, libsoup's `http_proxy` /
-  `https_proxy` env vars, with and without a D-Bus session — all blank pages,
-  no proxy connection, no origin request (v4.9.119 shipped this bug; v4.9.120
-  fixed it). So `proxy_config()` is applied on **Windows only**
-  (`vpn_routes_webviews()`), the local listener still runs everywhere, and a
-  connect on Linux toasts that the tunnel is up but the window browses
-  directly. Do not "helpfully" re-enable it: a Linux user would get a browser
-  that cannot open a page.
+- **Bind a listener on the runtime that will drive it — always.** A
+  `TcpListener` registers with the IO driver of the runtime it was created in.
+  v4.9.119..v4.9.123 bound the local proxy's listeners on a *throwaway*
+  current-thread runtime and spawned the accept loops on the VPN runtime, so
+  `accept()` never became ready: connections sat in the kernel backlog and
+  **every page hung** ("not responding", no internet) while sibling tasks
+  ticked. A bound port proves nothing.
+- **Prove the proxy serves before pointing a webview at it.**
+  `Inbound::self_test` exercises both front-ends end to end (bounded at 5 s)
+  and `start_local_proxy` refuses to hand the proxy to the webviews if it
+  fails — the app then browses directly. Keep that gate: a dead proxy is
+  indistinguishable from "no internet".
+- **WebKitGTK DOES honour a proxy** (the v4.9.120 note claiming otherwise was
+  wrong — every probe behind it was hitting the dead listener). Linux uses the
+  HTTP front-end, Windows/Chromium the SOCKS5 one, and both route. Verify
+  with a cache-busted URL + the origin's access log + a `[proxy]` trace, not a
+  screenshot.
 - **The family marker is the jar's membership — never let a cosmetic step
   lose it.** `list_instances` lists a jar only if the marker is the tail of its
   exe, and on Windows the icon swap rewrites that exe. So every path that
@@ -705,11 +712,13 @@ general bug hunt):
 - **UDP / QUIC** through the tunnel is not supported (HTTP/3 falls back).
 - **WireGuard DNS resolves out of tunnel** (the `DNS =` field is parsed and
   unused).
-- **Linux VPN routing does not work, and cannot be made to work with a
-  webview proxy** (see the invariant above): WebKitGTK cancels the load
-  before it ever contacts the proxy. If someone wants Linux routing, the
-  options are a real TUN device, or intercepting at the GTK/webkit level —
-  not `ProxyConfig`. Until then Linux windows browse directly and say so.
+- **Linux VPN routing works** (v4.9.127): WebKitGTK loads pages through the
+  HTTP front-end of the local proxy. The v4.9.120 note that said otherwise was
+  wrong — its probes were hitting a proxy whose accept loops were never
+  polled. If routing ever looks broken again, check the proxy first:
+  `ss -ltn` for a growing `Recv-Q`, then `curl --socks5-hostname` /
+  `curl -x http://` against both ports, then `JARB_DEBUG_PROXY=1` for the
+  `[proxy] … via …` trace.
 - **History / site stats are still written on the UI thread** per navigation.
 - The ideas backlog is still valid (bookmarks, per-tab VPN, kill-switch,
   split tunneling, light-theme chrome, per-jar favicons for the newtab grid).

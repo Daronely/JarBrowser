@@ -105,29 +105,50 @@ impl VpnService {
     /// whole browser unusable; if none binds, the app runs without a proxy
     /// (direct) and the VPN stays unavailable — reported in the UI.
     pub fn start_local_proxy(&self, rt: &tokio::runtime::Handle) -> Result<(u16, u16), String> {
-        // `start` only awaits the binds; its accept loops are spawned on `rt`.
-        // Drive that one await on a throwaway current-thread runtime (main()
-        // is not inside a runtime).
-        let driver = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("local proxy runtime: {}", e))?;
-        let mut last = String::new();
-        // a few fixed ports so a stale process cannot make the browser
-        // unusable; 0 (ephemeral) is the last resort
-        let socks = [43137u16, 43138, 43139, 43140, 43141, 0];
-        let http = [43147u16, 43148, 43149, 43150, 43151, 0];
-        for (sp, hp) in socks.into_iter().zip(http) {
-            match driver.block_on(Inbound::start(rt, sp, hp)) {
-                Ok(inbound) => {
-                    let ports = (inbound.port, inbound.http_port);
-                    *self.local.lock().unwrap() = Some(Arc::new(inbound));
-                    return Ok(ports);
+        // The binds MUST happen on `rt` itself. A listener registers with the
+        // IO driver of the runtime it was created in: binding on a throwaway
+        // runtime and then spawning the accept loops on `rt` left the
+        // listeners registered with a driver that was already dropped, so
+        // `accept()` never became ready — connections piled up in the kernel
+        // backlog and EVERY page hung ("not responding", no internet) while
+        // the sibling tasks on `rt` kept ticking. That shipped in v4.9.119.
+        //
+        // So: do the whole start on `rt`, hand the result back over a
+        // channel, and let this thread wait for it.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Inbound, String>>();
+        let rt2 = rt.clone();
+        rt.spawn(async move {
+            let mut last = String::new();
+            // a few fixed ports so a stale process cannot make the browser
+            // unusable; 0 (ephemeral) is the last resort
+            let socks = [43137u16, 43138, 43139, 43140, 43141, 0];
+            let http = [43147u16, 43148, 43149, 43150, 43151, 0];
+            for (sp, hp) in socks.into_iter().zip(http) {
+                match Inbound::start(&rt2, sp, hp).await {
+                    Ok(inbound) => {
+                        // A bound listener proves nothing: if the accept loops
+                        // are not actually being polled, every page hangs. So
+                        // prove the front-ends serve before anything is
+                        // pointed at them (see Inbound::self_test).
+                        let (p, hp2) = (inbound.port, inbound.http_port);
+                        if let Err(e) = Inbound::self_test(p, hp2).await {
+                            last = format!("self-test failed: {}", e);
+                            continue;
+                        }
+                        let _ = tx.send(Ok(inbound));
+                        return;
+                    }
+                    Err(e) => last = e,
                 }
-                Err(e) => last = e,
             }
-        }
-        Err(format!("local proxy: {}", last))
+            let _ = tx.send(Err(format!("local proxy: {}", last)));
+        });
+        let inbound = rx
+            .recv()
+            .map_err(|_| "local proxy: the runtime never answered".to_string())??;
+        let ports = (inbound.port, inbound.http_port);
+        *self.local.lock().unwrap() = Some(Arc::new(inbound));
+        Ok(ports)
     }
 
     /// The local SOCKS5 port (Windows / Chromium).

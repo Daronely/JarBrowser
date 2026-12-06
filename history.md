@@ -6,6 +6,60 @@
 
 ---
 
+## v4.9.127 — the proxy that was never listening (this is why "no internet")
+
+**Reported:** "I have internet — my own browser works — but this browser says
+*not responding* and has no internet, and I have not even turned the VPN on."
+
+**That was the always-on local proxy, and it was dead on every platform since
+v4.9.119.** On Windows every webview is pointed at it, so a dead proxy means
+*no page ever loads* — while every other browser is fine. The cause is a
+one-line runtime mistake:
+
+1. **The listeners were bound on a throwaway runtime.** `start_local_proxy`
+   created a temporary current-thread runtime just to `await` the binds, then
+   spawned the accept loops on the VPN runtime. A `TcpListener` registers with
+   the IO driver of the runtime it was created in — so both listeners were
+   registered with a driver that was dropped the moment the function returned.
+   `accept()` never became ready: connections piled up in the kernel backlog
+   (verified: `Recv-Q` growing, `curl` through both front-ends timing out at
+   12 s, **no** `[proxy]` trace ever printed) while a sibling timer task on
+   the same runtime ticked happily. The binds now happen **on the runtime that
+   drives the loops**.
+2. **A bound port proves nothing — so the app now proves the proxy serves
+   before any webview is pointed at it.** `Inbound::self_test` runs both
+   front-ends end to end (SOCKS5 greeting + CONNECT + payload, HTTP CONNECT +
+   payload, against a loopback echo target) and is **hard-bounded at 5 s**. If
+   it fails, the app browses directly and logs why: a broken proxy can never
+   take the browser offline again. Two tests cover it (it passes on a live
+   inbound; it must fail on a listener nobody accepts, without hanging).
+
+### 🐧 And the Linux "WebKitGTK can't use a proxy" story was wrong
+
+3. **Linux windows use the local proxy again — VPN routing works on Linux.**
+   Every probe behind the v4.9.120 conclusion was hitting the dead listener
+   above (including the `http_proxy` env-var one). With a live proxy,
+   WebKitGTK loads a page straight through the HTTP front-end: verified with a
+   cache-busted URL against a real origin server (`GET /?cb=… → 200`, page
+   painted, `[proxy] … via direct` in the trace) and `curl` through **both**
+   front-ends returning 200. The v4.9.120 workaround (Linux browses direct,
+   VPN Windows-only) is therefore gone, and `JARB_NO_PROXY=1` remains the
+   opt-out.
+4. The startup log now names the front-end the webviews actually use, and the
+   "tunnel is up but this window browses directly" toast is gone with the
+   limitation it described.
+
+### 🧪 Quality
+
+- **80 unit + 4 E2E green** (two new inbound tests for the self-test gate),
+  clippy 0 warnings on Linux *and* for the Windows target, 97-check UI matrix
+  + 42-check verify suite green.
+- Verified on a real window under Xvfb: a page loads **through** the local
+  proxy (origin log + proxy trace + painted page), and both front-ends answer
+  `curl`.
+
+---
+
 ## v4.9.123 — the jar that has to show up, and a start page that stops shouting
 
 Three owner-reported things, all of them about the app getting in its own way.
@@ -88,6 +142,13 @@ and nothing else.
 **How it was found (and why the HTTP front-end was not the answer):** three
 clean runs under Xvfb against a local origin server on a non-loopback address,
 each from a fresh process:
+
+> ⚠️ **Correction (v4.9.127): the diagnosis below was wrong.** WebKitGTK does
+> *not* cancel loads when a proxy is configured — the local proxy itself was
+> dead (its listeners were bound on a runtime that had already been dropped,
+> so `accept()` never became ready). Every probe in this table was hitting a
+> listener that never answered. With a live proxy, WebKitGTK loads pages
+> through it perfectly, and Linux VPN routing works. See v4.9.127.
 
 | configuration | origin request | proxy contacted | page |
 |---|---|---|---|

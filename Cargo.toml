@@ -1,6 +1,6 @@
 [package]
 name = "jarbrowser"
-version = "4.9.123"
+version = "4.9.127"
 edition = "2021"
 # `is_multiple_of` on integers (1.87) is used in main.rs / vpn/config.rs
 rust-version = "1.87"

@@ -134,6 +134,115 @@ impl Inbound {
     }
 
     /// Bind on fixed ports and route every connection through `cfg` (tests).
+/// Prove the front-ends actually serve before the app points a single webview
+/// at them. A listener whose `accept()` never becomes ready still binds, so
+/// "the port is listening" proves nothing — and a webview pointed at a dead
+/// proxy hangs EVERY page ("not responding", no internet) while every other
+/// browser works. That is exactly what v4.9.119..v4.9.123 shipped, so this
+/// check now gates the whole feature: if it fails, the app browses directly.
+///
+/// Both front-ends are exercised end to end: a loopback target echoes five
+/// bytes, and we go through the SOCKS5 listener (greeting + CONNECT + payload)
+/// and the HTTP listener (CONNECT + payload).
+pub async fn self_test(port: u16, http_port: u16) -> Result<(), String> {
+    // Hard bound: a dead proxy must fail FAST. Hanging here would hang the
+    // app's startup, which is worse than the bug this check exists for.
+    tokio::time::timeout(Self::SELF_TEST_TIMEOUT, Self::self_test_inner(port, http_port))
+        .await
+        .map_err(|_| format!("self-test timed out after {:?}", Self::SELF_TEST_TIMEOUT))?
+}
+
+/// How long the whole self-test may take before we call the proxy dead.
+const SELF_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn self_test_inner(port: u16, http_port: u16) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let target = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("self-test target: {}", e))?;
+    let tport = target.local_addr().map_err(|e| e.to_string())?.port();
+    tokio::spawn(async move {
+        // one connection per front-end, five bytes each
+        for _ in 0..2 {
+            if let Ok((mut s, _)) = target.accept().await {
+                let mut b = [0u8; 5];
+                if s.read_exact(&mut b).await.is_ok() {
+                    let _ = s.write_all(b"pong!").await;
+                }
+            }
+        }
+    });
+
+    // ---- SOCKS5 ----
+    let mut c = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map_err(|_| "self-test: socks5 connect timed out".to_string())?
+    .map_err(|e| format!("self-test: socks5 connect: {}", e))?;
+    c.write_all(&[5, 1, 0]).await.map_err(|e| e.to_string())?;
+    let mut r = [0u8; 2];
+    c.read_exact(&mut r).await.map_err(|e| format!("self-test: socks5 greeting: {}", e))?;
+    if r != [5, 0] {
+        return Err(format!("self-test: socks5 greeting reply {:02x?}", r));
+    }
+    let mut req = vec![5u8, 1, 0, 1];
+    req.extend_from_slice(&[127, 0, 0, 1]);
+    req.extend_from_slice(&tport.to_be_bytes());
+    c.write_all(&req).await.map_err(|e| e.to_string())?;
+    let mut rep = [0u8; 10];
+    c.read_exact(&mut rep).await.map_err(|e| format!("self-test: socks5 reply: {}", e))?;
+    if rep[1] != 0 {
+        return Err(format!("self-test: socks5 CONNECT failed ({})", rep[1]));
+    }
+    c.write_all(b"hello").await.map_err(|e| e.to_string())?;
+    let mut back = [0u8; 5];
+    c.read_exact(&mut back).await.map_err(|e| format!("self-test: socks5 payload: {}", e))?;
+    if &back != b"pong!" {
+        return Err("self-test: socks5 payload mismatch".into());
+    }
+    drop(c);
+
+    // ---- HTTP proxy ----
+    let mut c = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", http_port)),
+    )
+    .await
+    .map_err(|_| "self-test: http connect timed out".to_string())?
+    .map_err(|e| format!("self-test: http connect: {}", e))?;
+    c.write_all(
+        format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", tport, tport).as_bytes(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        let n = c.read(&mut b).await.map_err(|e| format!("self-test: http head: {}", e))?;
+        if n == 0 {
+            return Err("self-test: http proxy closed before replying".into());
+        }
+        head.push(b[0]);
+        if head.ends_with(b"\r\n\r\n") || head.len() > 4096 {
+            break;
+        }
+    }
+    let head_txt = String::from_utf8_lossy(&head);
+    if !head_txt.starts_with("HTTP/1.1 200") {
+        return Err(format!("self-test: http CONNECT reply {:?}", head_txt.lines().next()));
+    }
+    c.write_all(b"hello").await.map_err(|e| e.to_string())?;
+    let mut back = [0u8; 5];
+    c.read_exact(&mut back).await.map_err(|e| format!("self-test: http payload: {}", e))?;
+    if &back != b"pong!" {
+        return Err("self-test: http payload mismatch".into());
+    }
+    Ok(())
+}
+
     pub async fn start_on(
         rt: &tokio::runtime::Handle,
         port: u16,
@@ -550,6 +659,36 @@ impl tokio::io::AsyncWrite for CountingOutbound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gate that keeps a dead proxy from taking the whole browser
+    /// offline: a bound listener proves nothing, so both front-ends must
+    /// actually move bytes before the app points a webview at them.
+    #[tokio::test]
+    async fn self_test_passes_on_a_live_inbound() {
+        let rt = tokio::runtime::Handle::current();
+        let inbound = Inbound::start(&rt, 0, 0).await.expect("start");
+        Inbound::self_test(inbound.port, inbound.http_port)
+            .await
+            .expect("both front-ends must serve");
+    }
+
+    /// And it must FAIL when the accept loops are not being driven — the
+    /// v4.9.119..v4.9.123 bug (listeners bound on a runtime that was already
+    /// dropped, so `accept()` never became ready and every page hung).
+    #[tokio::test]
+    async fn self_test_fails_when_nothing_accepts() {
+        // a listener nobody accepts on: exactly the shape of the bug
+        let dead = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = dead.local_addr().unwrap().port();
+        // self_test must not hang forever either
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            Inbound::self_test(port, port),
+        )
+        .await
+        .expect("self_test must not hang");
+        assert!(res.is_err(), "a listener that never accepts must fail the self-test");
+    }
 
     /// A tiny echo server; returns its port.
     async fn echo_server() -> u16 {

@@ -569,10 +569,11 @@ fn set_local_proxy(ep: Option<(String, String, bool)>) {
 
 /// The proxy configuration every webview must be built with (identical for
 /// the launcher, the chrome strip, every tab and the VPN dock).
-/// Does a tunnel actually carry this window's traffic? Only where the webview
-/// engine accepts a proxy: WebView2 does, WebKitGTK cancels every load.
+/// Does a tunnel actually carry this window's traffic? Yes on both engines —
+/// WebView2 takes the SOCKS5 front-end, WebKitGTK the HTTP one (verified with
+/// a real page load through it). `JARB_NO_PROXY=1` opts out entirely.
 fn vpn_routes_webviews() -> bool {
-    cfg!(windows)
+    std::env::var_os("JARB_NO_PROXY").is_none()
 }
 
 fn proxy_config() -> Option<ProxyConfig> {
@@ -807,18 +808,25 @@ fn main() {
             // single page. So the listener still runs (the VPN engine, its
             // stats and the dock all work) but the webviews browse direct,
             // and a connect says so out loud (see `vpn_routes_webviews`).
-            if cfg!(windows) {
-                set_local_proxy(Some(("127.0.0.1".to_string(), socks_port.to_string(), true)));
+            // Windows/Chromium gets the SOCKS5 front-end (the proxy resolves
+            // hostnames — no DNS leak); Linux/WebKitGTK gets the HTTP one.
+            // Both are proven to serve by Inbound::self_test before we get
+            // here, so pointing a webview at them cannot hang the browser.
+            if vpn_routes_webviews() {
+                let socks = cfg!(windows);
+                let port = if socks { socks_port } else { http_port };
+                set_local_proxy(Some(("127.0.0.1".to_string(), port.to_string(), socks)));
                 app.log(&format!(
-                    "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use socks5)",
-                    socks_port, http_port
+                    "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use {})",
+                    socks_port,
+                    http_port,
+                    if socks { "socks5" } else { "http" }
                 ));
             } else {
                 set_local_proxy(None);
                 app.log(&format!(
-                    "local proxy listening on 127.0.0.1:{} / {} but NOT used by the webviews: \
-                     WebKitGTK cancels every page load when a proxy is configured, so Linux \
-                     browsing is direct (VPN routing is Windows-only for now)",
+                    "local proxy listening on 127.0.0.1:{} / {} but NOT used by the webviews \
+                     (JARB_NO_PROXY) — browsing is direct",
                     socks_port, http_port
                 ));
             }
@@ -1739,14 +1747,6 @@ fn chrome_msg(
                     } else {
                         refresh_dock(app, vpn, w);
                     }
-                    if !vpn_routes_webviews() {
-                        toast(
-                            &w.chrome,
-                            "Tunnel is up, but Linux WebKitGTK cancels page loads when a proxy \
-                             is set — this window still browses directly.",
-                            false,
-                        );
-                    }
                 }
                 Err(e) => toast(&w.chrome, &e, false),
             }
@@ -1783,14 +1783,6 @@ fn chrome_msg(
             }
             match vpn.connect(&raw, vpn_rt.handle().clone()) {
                 Ok(()) => {
-                    if !vpn_routes_webviews() {
-                        toast(
-                            &w.chrome,
-                            "Tunnel is up, but Linux WebKitGTK cancels page loads when a proxy \
-                             is set — this window still browses directly.",
-                            false,
-                        );
-                    }
                     if w.is_launcher {
                         refresh_launcher_vpn(app, vpn, w);
                     } else {
