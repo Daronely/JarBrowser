@@ -239,6 +239,18 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.keyboard.press('Control+t');
   m = await msgs(p);
   check('chrome: Ctrl+T new tab', m.some((x) => x.cmd === 'newtab'));
+  // the + button must live OUTSIDE the scrolling strip: while it was a child
+  // of #tabs, Chromium drew a horizontal scrollbar right under it (the
+  // standard scrollbar-width property overrides ::-webkit-scrollbar)
+  const plus = await p.evaluate(() => {
+    const nt = document.getElementById('newtab');
+    return { outside: !!nt && nt.parentElement.id !== 'tabs', bar: getComputedStyle(document.getElementById('tabs')).scrollbarWidth };
+  });
+  check('chrome: + button is outside the scrolling tab strip', plus.outside);
+  check('chrome: tab strip shows no scrollbar', plus.bar === 'none', plus.bar);
+  await p.click('#newtab');
+  m = await msgs(p);
+  check('chrome: + button click sends newtab', m.some((x) => x.cmd === 'newtab'), JSON.stringify(m.slice(-1)));
   // the caption buttons live in the tab row (the window is frameless)
   for (const [id, cmd] of [['wmin', 'winmin'], ['wmax', 'winmax'], ['wclose', 'winclose']]) {
     await p.click('#' + id);
@@ -266,9 +278,19 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.click('[data-cmd=engine][data-engine=bing]');
   m = await msgs(p);
   check('newtab: engine chip', m.some((x) => x.cmd === 'engine' && x.engine === 'bing'));
-  await p.click('[data-cmd=vpnopen]');
-  m = await msgs(p);
-  check('newtab: vpn button opens (not toggles)', m.some((x) => x.cmd === 'vpnopen'));
+  // the start page carries NO button row any more (VPN / History / Passwords /
+  // Site data / Settings were removed from below the search bar — they all
+  // live in the toolbar): assert they are really gone, not just hidden
+  const quick = await p.evaluate(() => ({
+    row: document.querySelectorAll('.quick').length,
+    btns: document.querySelectorAll('[data-cmd=vpnopen],[data-cmd=history],[data-cmd=vault],[data-cmd=sitedata],[data-cmd=settings]').length,
+    stats: document.querySelectorAll('.stats').length,
+    foot: document.querySelectorAll('.foot').length,
+  }));
+  check('newtab: no quick-button row below the search bar', quick.row === 0 && quick.btns === 0, JSON.stringify(quick));
+  check('newtab: no stats line / path footer', quick.stats === 0 && quick.foot === 0, JSON.stringify(quick));
+  // ... and what is left still renders: search, engine chips, tiles
+  check('newtab: search box + engine chips still present', await p.evaluate(() => !!document.getElementById('q') && document.querySelectorAll('[data-cmd=engine]').length > 0));
   // most-visited tiles
   const tiles = await p.$$('.tile');
   check('newtab: top-site tiles render', tiles.length > 0, String(tiles.length));

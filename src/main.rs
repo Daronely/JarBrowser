@@ -1498,13 +1498,24 @@ fn chrome_msg(
             let proxy_bg = proxy.clone();
             let app2 = app.clone();
             std::thread::spawn(move || {
-                let result = jbl::create_instance(&app2, None, None);
-                let _ = proxy_bg.send_event(match result {
-                    Ok(inst) => {
-                        // stamp the new exe with its jar-color icon
-                        let _ = icon_swapper(&inst.exe_path, inst.color);
-                        UserEvent::CreateDone(inst.name, inst.color)
+                let result = jbl::create_instance(&app2, None, None).and_then(|inst| {
+                    // stamp the new exe with its jar-color icon — but the icon
+                    // is cosmetic and the marker is not: if the resource
+                    // rewrite left the exe unmarked or unreadable, rebuild it
+                    // from the known-good launcher exe. A jar that is missing
+                    // from the launcher (and refuses to start) is exactly the
+                    // bug this guards against.
+                    if let Err(e) = icon_swapper(&inst.exe_path, inst.color) {
+                        app2.log(&format!("icon swap failed for {}: {}", inst.name, e));
                     }
+                    if let Err(e) = jbl::ensure_marker(&inst.exe_path) {
+                        app2.log(&format!("resealing {}: {}", inst.name, e));
+                        jbl::reseal_instance(&app2, &inst.name)?;
+                    }
+                    Ok(inst)
+                });
+                let _ = proxy_bg.send_event(match result {
+                    Ok(inst) => UserEvent::CreateDone(inst.name, inst.color),
                     Err(e) => UserEvent::CreateFailed(e),
                 });
                 CREATING.store(false, std::sync::atomic::Ordering::SeqCst);

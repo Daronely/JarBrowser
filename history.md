@@ -6,6 +6,70 @@
 
 ---
 
+## v4.9.123 — the jar that has to show up, and a start page that stops shouting
+
+Three owner-reported things, all of them about the app getting in its own way.
+
+### 🫙 A new jar has to appear in the launcher
+
+**Reported:** "I add a jar, it never shows up in the launcher — but it *is* in
+the jar folder, and it doesn't work."
+
+On Linux this never reproduced (the jar was created, marked, listed and
+launched, verified end to end under Xvfb), which is exactly the point: the
+only Windows-specific step in the create flow is the **icon swap**, and that
+step rewrites the exe — including the trailing family marker that *is* the
+jar's membership in the launcher. Everything that could go wrong there is now
+contained:
+
+1. **`ensure_marker()`** — verify the marker, append it if it is missing, and
+   retry for ~0.5 s (Windows can hold a just-rewritten exe for a moment). Used
+   after every copy, every icon swap, every rename.
+2. **`create_instance` verifies its own result** before it reports success: a
+   jar that cannot be marked is removed and reported, never left behind as a
+   phantom file.
+3. **The icon swap can no longer cost the jar.** A failed swap is logged, the
+   marker is re-verified, and if the exe is still unusable the jar is
+   **resealed** from the known-good launcher exe — a jar with the default icon
+   beats an invisible jar that refuses to start.
+4. **`swap_icon` no longer double-closes its resource handle** (a committed or
+   failed `EndUpdateResourceW` consumes the handle; the drop path used to call
+   it again), and it now *returns an error* when the marker cannot be
+   restored instead of silently reporting success.
+5. **A registered jar whose marker read fails is still listed** — and repaired
+   — instead of being hidden. The launcher exe itself is unmarked *by design*
+   and is explicitly excluded, so it can never be mistaken for a damaged jar.
+
+### ➕ No scrollbar under the "+" button
+
+6. **The new-tab "+" lived inside the scrolling tab strip**, and Chromium
+   ignores `::-webkit-scrollbar` the moment the standard `scrollbar-width` /
+   `scrollbar-color` properties are set — so `scrollbar-width:thin` drew a real
+   horizontal bar right under the button. The strip is now `scrollbar-width:
+   none` (wheel/trackpad scrolling still works) and the **"+" moved out of the
+   strip** into the caption row, so nothing can ever render under it and it can
+   no longer scroll out of reach.
+
+### 🧹 The start page stopped shouting
+
+7. **Everything below the search bar on the new-tab page is gone**: the row of
+   VPN / History / Passwords / Site data / Settings buttons, the "N logins
+   saved" line and the "This jar lives at …" footer. What remains is the logo,
+   the jar's name, the search bar, the engine chips and the most-visited
+   tiles. Every removed action is still one click away in the toolbar.
+
+### 🧪 Quality
+
+- 78 unit + 4 E2E green, clippy **0 warnings** on Linux *and* for the Windows
+  target, 97-check UI matrix + 42-check verify suite green (the matrix now
+  asserts the "+" is outside the strip, that the strip has no scrollbar, and
+  that the start page has no button row).
+- Verified on a real window under Xvfb: create a jar → it appears in the
+  shelf, its marker is at the tail, and it opens a **browser** window; the
+  start page renders with no button row.
+
+---
+
 ## v4.9.120 — Linux can browse again (the proxy that WebKitGTK refuses)
 
 **One fix, and it is a bad one to have shipped: on Linux, v4.9.119 could not

@@ -1334,9 +1334,12 @@ pub fn chrome_page(app: &jbl::App) -> String {
  #dragfill {{ flex:1 1 24px; min-width:16px; height:32px; }}
  /* tab strip (scrolls when tabs overflow — they used to vanish off-edge) */
  #tabs {{ display:flex; align-items:flex-end; gap:5px; min-width:0; flex:0 1 auto; overflow-x:auto;
-   overflow-y:hidden; scrollbar-width:thin; scrollbar-color:#2c3546 transparent; }}
- #tabs::-webkit-scrollbar {{ height:0; }}
- #tabs::-webkit-scrollbar-thumb {{ background:#2c3546; border-radius:4px; }}
+   overflow-y:hidden; scrollbar-width:none; }}
+ /* NO scrollbar under the strip: Chromium ignores ::-webkit-scrollbar the
+    moment scrollbar-width/scrollbar-color are set, so `scrollbar-width:thin`
+    drew a real bar right under the + button. Tabs still scroll with the
+    wheel / a trackpad (see the wheel handler) — they just never show a bar. */
+ #tabs::-webkit-scrollbar {{ width:0; height:0; display:none; }}
  /* hand cursor on every clickable control */
  button, .abtn, .btn, .sw, .chip, .pclose, [data-cmd], [data-edit], [data-x],
  [data-i], [data-name], .tab .x, #newtab, .wbtn {{ cursor:pointer; }}
@@ -1427,6 +1430,7 @@ pub fn chrome_page(app: &jbl::App) -> String {
   <div id="tabsrow">
     <div id="brand" class="drag" title="Drag to move · double-click to maximize">{jar}<span>{name}</span></div>
     <div id="tabs"></div>
+    <button id="newtab" type="button" title="New tab (Ctrl+T)" aria-label="New tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
     <div id="dragfill" class="drag"></div>
     <div id="wctl">
       <button class="wbtn" id="wmin" type="button" title="Minimize" aria-label="Minimize">{imin}</button>
@@ -1486,7 +1490,9 @@ function render(){{
         '<button class="x" type="button" title="Close tab (Ctrl+W)" aria-label="Close tab">'+
         '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
       var nt0=el('newtab');
-      if (nt0) box.insertBefore(d, nt0); else box.appendChild(d);
+      // the + button now lives outside the strip (it must stay visible and
+      // must never have a scrollbar under it) — insertBefore would throw
+      if (nt0 && nt0.parentNode===box) box.insertBefore(d, nt0); else box.appendChild(d);
     }}
     d.setAttribute('data-i', i);
     d.classList.toggle('on', i===ACTIVE);
@@ -1521,7 +1527,8 @@ function render(){{
     var nt=document.createElement('button'); nt.id='newtab'; nt.type='button';
     nt.title='New tab (Ctrl+T)'; nt.setAttribute('aria-label','New tab');
     nt.innerHTML='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
-    box.appendChild(nt);
+    var row=el('tabsrow'), fill=el('dragfill');
+    if (row && fill) row.insertBefore(nt, fill); else box.appendChild(nt);
   }}
   if (document.activeElement !== el('url') && TABS[ACTIVE]) {{ el('url').value = TABS[ACTIVE].url || ''; }}
 }}
@@ -1728,14 +1735,14 @@ window.addEventListener('keydown', function(e){{
 
 // ================================================================ NEW TAB
 
-/// The start page shown in new tabs. Themes with the jar: light is a soft
-/// studio gradient, dark is an aurora with glassy quick buttons.
+/// The start page shown in new tabs: logo, name, search bar, engine chips and
+/// the most-visited tiles. Nothing else — the VPN / History / Passwords /
+/// Site data / Settings button row (and the stats + path footer under it) was
+/// removed; every one of those still lives in the toolbar.
 pub fn newtab_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let engine = app.engine();
-    let vault_n = app.vault().len();
     let sites = app.sites();
-    let sites_n = sites.len();
 
     // most-visited tiles (this jar only): the sites it actually uses
     let mut top: Vec<&jbl::SiteEntry> = sites.iter().collect();
@@ -1841,15 +1848,6 @@ h1 {{ margin:16px 0 3px; font-size:29px; }}
   </div>
   <div class="engines">{chips}</div>
   {tiles}
-  <div class="quick">
-    <button class="btn" data-cmd="vpnopen">{ibolt} VPN</button>
-    <button class="btn" data-cmd="history">{ihist} History</button>
-    <button class="btn" data-cmd="vault">{ikey3} Passwords ({vn})</button>
-    <button class="btn" data-cmd="sitedata">{icookie} Site data ({sn})</button>
-    <button class="btn" data-cmd="settings">{igear} Settings</button>
-  </div>
-  <div class="stats"><span><b>{vn}</b> logins saved</span><span><b>{sn}</b> sites visited</span></div>
-  <p class="foot">This jar lives at: <code>{data}</code></p>
 </div></div>
 <script>
 {ident}
@@ -1867,15 +1865,7 @@ document.getElementById('q').focus();
         name = esc(&app.name),
         chips = chips,
         tiles = tiles_html,
-        vn = vault_n,
-        sn = sites_n,
-        data = esc(app.profile.to_string_lossy().as_ref()),
         ident = identity_js(app),
-        ikey3 = icon("key", 14),
-        icookie = icon("browser", 14),
-        igear = icon("gear", 14),
-        ibolt = icon("bolt", 14),
-        ihist = icon("history", 14),
     )
 }
 

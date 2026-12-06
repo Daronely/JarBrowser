@@ -154,7 +154,7 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         // used to leave the exe open (and locked) for the life of the
         // process, so the MarkerGuard below could not re-append the family
         // marker — the jar silently disappeared from the launcher.
-        let update = UpdateGuard(handle);
+        let mut update = UpdateGuard { handle, closed: false };
 
         let lang: u16 = 0x0409; // en-US
 
@@ -162,7 +162,7 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
             // MAKEINTRESOURCE: the "name" is the numeric id in the low word
             let id = PCWSTR((i + 1) as *const u16);
             UpdateResourceW(
-                update.0,
+                update.handle,
                 RT_ICON,
                 id,
                 lang,
@@ -174,7 +174,7 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
 
         let group = build_group(&images)?;
         UpdateResourceW(
-            update.0,
+            update.handle,
             RT_GROUP_ICON,
             // MAKEINTRESOURCE(1) — resource id 1, not a string pointer
             #[allow(clippy::manual_dangling_ptr)]
@@ -188,31 +188,47 @@ pub fn swap_icon(path: &Path, color: usize) -> Result<(), String> {
         // commit the update. EndUpdateResourceW's second parameter is
         // fDiscard: TRUE throws the update away, FALSE writes it — the old
         // `true` silently discarded EVERY icon swap (recolor never landed).
-        EndUpdateResourceW(update.0, false)
-            .map_err(|e| format!("EndUpdateResource: {}", e))?;
-        std::mem::forget(update); // committed — do NOT discard on drop
+        let commit = EndUpdateResourceW(update.handle, false);
+        // the handle is consumed either way — never let Drop close it again
+        update.closed = true;
+        commit.map_err(|e| format!("EndUpdateResource: {}", e))?;
     }
 
-    drop(guard); // explicit for the reader: marker is back on disk now
-    Ok(())
+    // the marker is the jar's family membership: without it the jar is in the
+    // folder but never listed. Surface a failure instead of returning Ok(()).
+    guard.result()
 }
 
 /// Closes the resource-update handle on every exit path. `fDiscard = true`
 /// throws the half-written update away, which is exactly what we want when
 /// anything failed mid-way.
-struct UpdateGuard(windows::Win32::Foundation::HANDLE);
+struct UpdateGuard {
+    handle: windows::Win32::Foundation::HANDLE,
+    /// set once EndUpdateResourceW has been called: the handle is consumed by
+    /// that call, and calling it again on a stale handle is undefined — it
+    /// used to be the second close on every failed commit
+    closed: bool,
+}
 
 impl Drop for UpdateGuard {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         use windows::Win32::System::LibraryLoader::EndUpdateResourceW;
         unsafe {
-            let _ = EndUpdateResourceW(self.0, true);
+            // fDiscard = true: throw the half-written update away
+            let _ = EndUpdateResourceW(self.handle, true);
         }
+        self.closed = true;
     }
 }
 
 /// Restores the family marker on drop — even on the `?`-early-return paths
-/// and even on a panic unwind — so a jar can never end up unlisted.
+/// and even on a panic unwind — so a jar can never end up unlisted. The
+/// caller learns about a failure through `MarkerGuard::result()`; a jar with
+/// no marker is invisible in the launcher, which is the one outcome we must
+/// never ship silently.
 struct MarkerGuard<'a>(&'a Path);
 
 impl Drop for MarkerGuard<'_> {
@@ -220,5 +236,29 @@ impl Drop for MarkerGuard<'_> {
         if !jarbrowser_lib::marker_present(self.0) {
             let _ = append_marker(self.0);
         }
+    }
+}
+
+impl MarkerGuard<'_> {
+    /// Verify the marker landed; retries because Windows can hold a just
+    /// rewritten exe for a few milliseconds.
+    fn result(&self) -> Result<(), String> {
+        if jarbrowser_lib::marker_present(self.0) {
+            return Ok(());
+        }
+        let mut last = String::new();
+        for _ in 0..12 {
+            match append_marker(self.0) {
+                Ok(()) => {
+                    if jarbrowser_lib::marker_present(self.0) {
+                        return Ok(());
+                    }
+                    last = "marker not readable after append".into();
+                }
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        Err(format!("family marker could not be restored: {}", last))
     }
 }

@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.9.123 | **A new jar must show up in the launcher.** The family marker is the jar's membership check and the Windows icon swap rewrites the exe, so: `ensure_marker()` (verify + append + retry) runs after every copy/swap/rename, `create_instance` verifies its own result, a failed swap is logged and the jar is **resealed** from the launcher exe, `swap_icon` no longer double-closes its resource handle and returns an error if the marker cannot be restored, and a *registered* jar whose marker read fails is listed + repaired (the launcher exe is unmarked by design and is excluded). Also: the new-tab "+" moved OUT of the scrolling tab strip (Chromium draws a scrollbar under it because `scrollbar-width` overrides `::-webkit-scrollbar`; the strip is now `scrollbar-width:none`), and the start page lost its button row / stats / footer. |
 | 4.9.120 | **Linux can browse again.** v4.9.119 handed the new local proxy to every webview on every platform, and WebKitGTK cancels every page load when a proxy is configured — Linux got a browser that showed the URL and nothing else. `proxy_config()` is now Windows-only, the listener still runs, and a Linux connect says the tunnel is up but the window browses directly. See history.md for the probe table (socks5 / http / env-var proxy all blank, proxy never dialled) and the cache-busting rule. |
 | 4.9.119 | **The liquid release** — a frameless window with our own caption row (brand · tabs · `+` · drag · min/max/close), real site favicons in the tabs, a liquid-glass UI pass, the theme switch moved into Settings, and `Jar.exe <url>` to open a link in a jar. The big fix: **every webview must be built with the SAME proxy options** — the "VPN on → white page, no new tab" bug was WebView2 refusing a second environment for the same user-data folder with different `--proxy-server` args. There is now ONE local proxy per process (bound before the first webview) whose route is switched internally, so a connect/disconnect never rebuilds a tab. Linux gets its HTTP front-end (WebKitGTK cancels loads on a `socks5://` proxy), plus WireGuard handshake retransmit, boringtun queue flush, WS control-frame cap, `e.code` hotkeys, dark-theme form colors, favicons. See history.md. |
 | 4.4.104 | **The second pass** — a fresh review of 4.4.82 found 22 more defects, several caused by the first pass: the "act on the sending tab" wrapper undid Ctrl+Tab / Ctrl+W, `suggest` in the web-page allow-list leaked the jar's history, pages could forge hotkeys, the dock swallowed shortcuts, the new probe made working configs fail, the badge files in the shelf fingerprint reloaded the launcher on every page load, WG endpoints blocked the UI thread on DNS. All fixed; see history.md. |
@@ -196,6 +197,19 @@ because it does:
   connect on Linux toasts that the tunnel is up but the window browses
   directly. Do not "helpfully" re-enable it: a Linux user would get a browser
   that cannot open a page.
+- **The family marker is the jar's membership — never let a cosmetic step
+  lose it.** `list_instances` lists a jar only if the marker is the tail of its
+  exe, and on Windows the icon swap rewrites that exe. So every path that
+  touches a jar exe ends in `ensure_marker()` (verify + append + retry), the
+  create flow reseals from the launcher exe when the swap leaves the file
+  unusable, and `swap_icon` reports an error instead of pretending. A registry
+  hit with no readable marker is listed and repaired — except the launcher exe
+  itself, which is unmarked by design.
+- **Chromium ignores `::-webkit-scrollbar` when `scrollbar-width` /
+  `scrollbar-color` are set.** To hide a scrollbar use `scrollbar-width:none`
+  *and* the pseudo-element; and never put a control that must stay visible
+  (the "+" button) inside a scrolling container — it scrolls away and grows a
+  bar under itself.
 - **When you verify a page load, bust the cache.** A cached render looks
   exactly like a working load — that is how the broken Linux proxy shipped.
   Use a unique query string (`?cb=$RANDOM`) and check the ORIGIN's access log,

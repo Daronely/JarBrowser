@@ -517,15 +517,34 @@ pub fn list_instances(app: &App) -> Vec<InstanceInfo> {
             if !is_family {
                 continue;
             }
-            if !marker_present(&path) {
-                continue;
-            }
             let stem = match path.file_stem().and_then(|s| s.to_str()) {
                 Some(s) if !s.is_empty() => s.to_string(),
                 _ => continue,
             };
             if stem.eq_ignore_ascii_case(&app.name) {
                 continue; // self already listed
+            }
+            if !marker_present(&path) {
+                // No marker: either a foreign exe, or one of OUR jars whose
+                // marker was lost / whose file is momentarily locked (Windows
+                // keeps a just-restamped exe locked for a moment). The
+                // registry only ever contains jars we created, so a registry
+                // hit means "ours" — list it and repair it instead of hiding
+                // it, which is what made a fresh jar look like it never
+                // appeared in the launcher.
+                // the launcher exe is unmarked BY DESIGN (that is how a jar
+                // tells itself apart from the launcher), and the registry has
+                // a color entry for it too — never treat it as a damaged jar
+                if stem.eq_ignore_ascii_case("JarBrowser") || !reg.contains_key(&stem) {
+                    continue;
+                }
+                app.log(&format!(
+                    "instance {} has no family marker — listed from the registry, repairing",
+                    stem
+                ));
+                if let Err(e) = ensure_marker(&path) {
+                    app.log(&format!("could not repair {}: {}", stem, e));
+                }
             }
             let created = reg
                 .get(&stem)
@@ -622,6 +641,13 @@ pub fn create_instance(app: &App, name: Option<&str>, color: Option<usize>) -> R
         // fail with "already exists" — clean it up
         let _ = fs::remove_file(&target);
         return Err(format!("Could not write {}: {}", name, e));
+    }
+    // the marker IS the family membership check: without it the jar is in the
+    // folder but never listed (and the icon swap below rewrites the file, so
+    // this is the moment we know the copy itself is sound)
+    if let Err(e) = ensure_marker(&target) {
+        let _ = fs::remove_file(&target);
+        return Err(format!("Could not finish {}: {}", name, e));
     }
 
     // data dir + registry
@@ -722,6 +748,12 @@ pub fn rename_instance(
     let new_exe = exe_file(&app.jars_dir, &want);
     fs::rename(&old_exe, &new_exe)
         .map_err(|e| format!("Could not rename the exe: {}", e))?;
+    // a rename must never cost the family marker (a marker-less jar vanishes
+    // from the launcher)
+    if let Err(e) = ensure_marker(&new_exe) {
+        let _ = fs::rename(&new_exe, &old_exe);
+        return Err(format!("Could not rename {}: {}", want, e));
+    }
 
     // data folder: profiles/<old> -> profiles/<new>
     if old_data.exists() {
@@ -807,7 +839,13 @@ pub fn set_instance_color(
     if !exe.exists() {
         return Err(format!("\"{}\" not found.", name));
     }
-    icon_swapper(&exe, c)?;
+    // a failed icon swap must never leave the jar unmarked (invisible in the
+    // launcher) — report the icon error only after the marker is safe
+    let icon_err = icon_swapper(&exe, c).err();
+    ensure_marker(&exe)?;
+    if let Some(e) = icon_err {
+        app.log(&format!("icon swap failed for {}: {}", name, e));
+    }
 
     registry_update(&app.root, |reg| {
         let mut entry = reg
@@ -1129,6 +1167,54 @@ fn write_json_atomic<T: serde::Serialize>(p: &Path, v: &T) -> std::io::Result<()
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    Ok(())
+}
+
+/// Make sure the family marker is the tail of `path`, appending it if not.
+///
+/// Windows can keep a file locked for a few milliseconds after a resource
+/// update (or while a scanner walks it), so this retries. A jar without the
+/// marker is invisible to `list_instances` — that is exactly the "the file is
+/// in the folder but the launcher does not show it" bug — so every code path
+/// that touches a jar exe must end here.
+pub fn ensure_marker(path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    if marker_present(path) {
+        return Ok(());
+    }
+    let mut last = String::new();
+    for attempt in 0..12 {
+        match fs::OpenOptions::new().append(true).open(path) {
+            Ok(mut f) => match f.write_all(MARKER) {
+                Ok(()) => {
+                    if marker_present(path) {
+                        return Ok(());
+                    }
+                    last = "marker not readable after append".into();
+                }
+                Err(e) => last = e.to_string(),
+            },
+            Err(e) => last = e.to_string(),
+        }
+        // 40ms * 12 = ~0.5s of patience, enough for an AV scan / a closing
+        // resource handle, short enough that the UI never feels stuck
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if attempt == 11 {
+            break;
+        }
+    }
+    Err(format!("could not restore the jar marker on {}: {}", path.display(), last))
+}
+
+/// Re-copy the launcher exe over a jar and re-stamp its marker. The last
+/// resort when an icon swap left the jar unreadable or unmarked: a jar with
+/// the default icon beats a jar that is invisible in the launcher and refuses
+/// to start.
+pub fn reseal_instance(app: &App, name: &str) -> Result<(), String> {
+    let target = exe_file(&app.jars_dir, name);
+    copy_self(app, &target).map_err(|e| format!("could not rewrite {}: {}", name, e))?;
+    ensure_marker(&target)?;
+    app.log(&format!("resealed instance {} from the launcher exe", name));
     Ok(())
 }
 
