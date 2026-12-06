@@ -30,6 +30,7 @@ detected as a family member by `has_marker()`. Colors live in
 
 | Version | What landed |
 |---|---|
+| 4.10.127 | **Network setting with three modes** (`Settings.net_mode`, installation-wide, on both settings pages): `system` (no proxy of ours — the OS stack decides, so a system VPN / proxy / PAC is honoured; needs a restart to switch to/from because the endpoint is baked into every window), `direct` (our proxy dials out directly and the webviews ignore the OS proxy — the old behaviour) and `tunnel` (a config from the VPN panel routes this browser only). No-VPN ↔ Browser-VPN switches instantly (route flip inside the proxy); a tunnel can only come up in `tunnel` mode, auto-connect is skipped elsewhere, and switching to `direct` drops a live tunnel. `JARB_NO_PROXY=1` still forces `system` for one run. |
 | 4.9.127 | **"No internet / not responding" — the always-on local proxy was dead.** Its listeners were bound on a throwaway runtime and the accept loops ran on the VPN runtime, so `accept()` never became ready and every page hung (v4.9.119..v4.9.123). The binds now happen on the runtime that drives them, and `Inbound::self_test` (both front-ends, end to end, bounded at 5 s) gates the feature: if the proxy cannot move bytes, the app browses directly. Consequence: the v4.9.120 "WebKitGTK cancels loads with a proxy" diagnosis was wrong (its probes hit the dead listener) — Linux uses the proxy again and **VPN routing works on Linux**. |
 | 4.9.123 | **A new jar must show up in the launcher.** The family marker is the jar's membership check and the Windows icon swap rewrites the exe, so: `ensure_marker()` (verify + append + retry) runs after every copy/swap/rename, `create_instance` verifies its own result, a failed swap is logged and the jar is **resealed** from the launcher exe, `swap_icon` no longer double-closes its resource handle and returns an error if the marker cannot be restored, and a *registered* jar whose marker read fails is listed + repaired (the launcher exe is unmarked by design and is excluded). Also: the new-tab "+" moved OUT of the scrolling tab strip (Chromium draws a scrollbar under it because `scrollbar-width` overrides `::-webkit-scrollbar`; the strip is now `scrollbar-width:none`), and the start page lost its button row / stats / footer. |
 | 4.9.120 | **Linux can browse again.** v4.9.119 handed the new local proxy to every webview on every platform, and WebKitGTK cancels every page load when a proxy is configured — Linux got a browser that showed the URL and nothing else. `proxy_config()` is now Windows-only, the listener still runs, and a Linux connect says the tunnel is up but the window browses directly. See history.md for the probe table (socks5 / http / env-var proxy all blank, proxy never dialled) and the cache-busting rule. |
@@ -217,6 +218,12 @@ because it does:
   *and* the pseudo-element; and never put a control that must stay visible
   (the "+" button) inside a scrolling container — it scrolls away and grows a
   bar under itself.
+- **The Network mode decides whether the local proxy exists at all.**
+  `system` starts no proxy (the webviews use the OS stack — that is how a
+  system VPN/proxy/PAC is honoured), `direct` and `tunnel` both run it and
+  differ only in the route. Because the endpoint is baked into every webview,
+  switching to/from `system` needs a restart; `direct` ↔ `tunnel` is a route
+  flip and must stay instant. A tunnel may only come up in `tunnel` mode.
 - **When you verify a page load, bust the cache.** A cached render looks
   exactly like a working load — that is how the broken Linux proxy shipped.
   Use a unique query string (`?cb=$RANDOM`) and check the ORIGIN's access log,

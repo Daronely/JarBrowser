@@ -94,6 +94,8 @@ input.dir::placeholder { color:#566070; }
     <div class="hint">Applied to new tabs immediately; each jar saves into the same folder.</div>
   </div>
 
+  {net_card}
+
   <div class="card">
     <h3>Search engine</h3>
     <div class="desc">The default engine for searches typed into the address bar (each jar can pick its own).</div>
@@ -143,6 +145,7 @@ JarBrowser.bind(document);
         ddir = ui::esc(&downloads_show),
         downloads_val = ui::esc(downloads),
         chips = chips,
+        net_card = ui::net_mode_card(app),
         root = ui::esc(&app.root.to_string_lossy()),
         n = n,
         npl = if n == 1 { "" } else { "s" },

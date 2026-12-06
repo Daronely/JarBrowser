@@ -81,6 +81,13 @@ pub struct Settings {
     /// last imported VPN subscription URL (kept for one-click re-import)
     #[serde(default)]
     pub vpn_sub_url: String,
+    /// How this installation reaches the internet: "system" (the OS decides —
+    /// system VPN / system proxy / PAC all honoured), "direct" (no VPN at all:
+    /// the app's local proxy dials out directly and the webviews ignore the
+    /// OS proxy) or "tunnel" (the app's own VPN config routes this browser).
+    /// Unknown values fall back to "direct" (what the app always did).
+    #[serde(default = "default_net_mode")]
+    pub net_mode: String,
     /// jar color the LAUNCHER's own exe icon should get on the next start.
     /// Windows cannot rewrite the resources of a running exe (sharing
     /// violation), so a self-recolor records it here and main.rs stamps it
@@ -91,6 +98,57 @@ pub struct Settings {
 
 
 
+fn default_net_mode() -> String {
+    "direct".to_string()
+}
+
+/// The three ways this installation can reach the internet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetMode {
+    /// The OS decides: a system VPN (TUN), a system proxy, PAC/WPAD — all of
+    /// it is honoured, because the webviews get no proxy of our own.
+    System,
+    /// No VPN at all: our local proxy dials out directly and the webviews
+    /// ignore the OS proxy settings (what the app did before this setting).
+    Direct,
+    /// The app's own VPN config routes this browser's traffic — and nothing
+    /// else on the machine.
+    Tunnel,
+}
+
+impl NetMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NetMode::System => "system",
+            NetMode::Direct => "direct",
+            NetMode::Tunnel => "tunnel",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "system" => Some(NetMode::System),
+            "direct" => Some(NetMode::Direct),
+            "tunnel" => Some(NetMode::Tunnel),
+            _ => None,
+        }
+    }
+
+    /// Does this mode put our local proxy in front of every webview? Only
+    /// "system" leaves the webviews alone (and needs a restart to switch to
+    /// or from, because the proxy endpoint is baked into every window).
+    pub fn uses_local_proxy(self) -> bool {
+        !matches!(self, NetMode::System)
+    }
+}
+
+impl Settings {
+    /// The network mode, normalized (an unknown/empty value is `direct`).
+    pub fn net_mode(&self) -> NetMode {
+        NetMode::parse(self.net_mode.trim()).unwrap_or(NetMode::Direct)
+    }
+}
+
 impl App {
     /// the launcher's global settings (read from root/settings.json)
     pub fn settings(&self) -> Settings {
@@ -99,6 +157,14 @@ impl App {
 
     pub fn settings_save(&self, s: &Settings) {
         let _ = write_json_atomic(&self.root.join("settings.json"), s);
+    }
+
+    /// Persist the network mode. Callers decide what else has to happen
+    /// (restart, disconnecting a tunnel, …) — see main.rs.
+    pub fn set_net_mode(&self, mode: NetMode) {
+        let mut s = self.settings();
+        s.net_mode = mode.as_str().to_string();
+        self.settings_save(&s);
     }
 
     /// effective downloads dir: the setting if set, else the OS default
@@ -1424,6 +1490,23 @@ mod tests {
         assert_eq!(app.history().len(), HISTORY_CAP);
         app.history_clear();
         assert!(app.history().is_empty());
+    }
+
+    #[test]
+    fn net_mode_round_trips_and_defaults_to_direct() {
+        // an old settings.json (no net_mode) must behave exactly like before
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.net_mode(), NetMode::Direct);
+        assert_eq!(NetMode::parse("tunnel"), Some(NetMode::Tunnel));
+        assert_eq!(NetMode::parse("system"), Some(NetMode::System));
+        assert_eq!(NetMode::parse("nonsense"), None);
+        // "system" is the only mode that leaves the webviews unproxied
+        assert!(!NetMode::System.uses_local_proxy());
+        assert!(NetMode::Direct.uses_local_proxy());
+        assert!(NetMode::Tunnel.uses_local_proxy());
+        for m in [NetMode::System, NetMode::Direct, NetMode::Tunnel] {
+            assert_eq!(NetMode::parse(m.as_str()), Some(m));
+        }
     }
 
     #[test]

@@ -2052,6 +2052,55 @@ document.getElementById('filter').addEventListener('input', function () {{
 
 // ================================================================ SETTINGS
 
+
+/// The installation-wide **Network** card: how this installation reaches the
+/// internet. Rendered on BOTH settings pages (a jar's own Settings and the
+/// launcher's), because the mode is shared by every window.
+///
+/// - `system` — the OS decides: a system VPN (TUN), a system proxy, PAC/WPAD.
+/// - `direct` — no VPN at all: our local proxy dials out directly and the
+///   webviews ignore the OS proxy (what the app always did).
+/// - `tunnel` — the app's own VPN config routes this browser, nothing else.
+pub fn net_mode_card(app: &jbl::App) -> String {
+    let mode = app.settings().net_mode();
+    let on = |m: jbl::NetMode| if mode == m { " on" } else { "" };
+    format!(
+        r#"<div class="card">
+  <h3>Network</h3>
+  <p class="hint">How this installation reaches the internet — shared by the launcher and every jar.</p>
+  <div class="engines chips" id="netmode">
+    <button class="eng chip{o_sys}" data-cmd="netmode" data-v="system">{iglobe} System internet</button>
+    <button class="eng chip{o_dir}" data-cmd="netmode" data-v="direct">{ibrowser} No VPN</button>
+    <button class="eng chip{o_tun}" data-cmd="netmode" data-v="tunnel">{ibolt} Browser VPN</button>
+  </div>
+  <p class="hint"><b>System internet</b> — use whatever your computer uses: if your system VPN or proxy is on, traffic goes through it.<br/>
+  <b>No VPN</b> — never through a VPN, not even your system's: the browser dials out directly.<br/>
+  <b>Browser VPN</b> — a config from the VPN panel routes <i>this browser only</i>; the rest of your system is untouched.</p>
+  <p class="hint">Switching to or from <b>System internet</b> needs a restart (the proxy is baked into every window); the other two switch instantly.</p>
+</div>
+<script>
+(function () {{
+  var box = document.getElementById('netmode');
+  if (!box) return;
+  box.addEventListener('click', function (e) {{
+    var b = e.target.closest ? e.target.closest('[data-cmd=netmode]') : null;
+    if (!b) return;
+    // optimistic paint: the Rust side saves + toasts, we only move the dot
+    box.querySelectorAll('[data-cmd=netmode]').forEach(function (x) {{
+      x.classList.toggle('on', x === b);
+    }});
+  }}, true);
+}})();
+</script>"#,
+        o_sys = on(jbl::NetMode::System),
+        o_dir = on(jbl::NetMode::Direct),
+        o_tun = on(jbl::NetMode::Tunnel),
+        iglobe = icon("globe", 14),
+        ibrowser = icon("browser", 14),
+        ibolt = icon("bolt", 14),
+    )
+}
+
 pub fn settings_page(app: &jbl::App) -> String {
     let accent = jbl::color_hex(app.color);
     let engine = app.engine();
@@ -2119,6 +2168,8 @@ pub fn settings_page(app: &jbl::App) -> String {
     <div class="engines">{theme_chips}</div>
   </div>
 
+  {net_card}
+
   <div class="card">
     <h3>Search engine</h3>
     <p class="hint">Used for searches from the address bar and the start page.</p>
@@ -2159,6 +2210,7 @@ JarBrowser.bind(document);
         shell = shell_themed(app, "Settings", accent, &extra),
         chips = chips,
         theme_chips = theme_chips,
+        net_card = net_mode_card(app),
         never = never_html,
         name = esc(&app.name),
         data = esc(app.profile.to_string_lossy().as_ref()),

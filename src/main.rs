@@ -568,14 +568,9 @@ fn set_local_proxy(ep: Option<(String, String, bool)>) {
 }
 
 /// The proxy configuration every webview must be built with (identical for
-/// the launcher, the chrome strip, every tab and the VPN dock).
-/// Does a tunnel actually carry this window's traffic? Yes on both engines —
-/// WebView2 takes the SOCKS5 front-end, WebKitGTK the HTTP one (verified with
-/// a real page load through it). `JARB_NO_PROXY=1` opts out entirely.
-fn vpn_routes_webviews() -> bool {
-    std::env::var_os("JARB_NO_PROXY").is_none()
-}
-
+/// the launcher, the chrome strip, every tab and the VPN dock). `None` means
+/// "no proxy of ours" — the webviews then use the OS network stack, which is
+/// how the "System internet" network mode honours a system VPN / proxy / PAC.
 fn proxy_config() -> Option<ProxyConfig> {
     LOCAL_PROXY.with(|c| {
         c.borrow().clone().map(|(host, port, socks)| {
@@ -780,18 +775,31 @@ fn main() {
         *c.borrow_mut() = Some((vpn.clone(), vpn_rt.clone()));
     });
 
-    // ---- the ONE local SOCKS5 proxy every webview is pointed at ----
+    // ---- the ONE local proxy every webview is pointed at ----
     // Bound BEFORE the first webview exists: its port is baked into every
     // WebView2 environment, and those must all be created with identical
     // options (see LOCAL_PROXY). While no tunnel is up it simply dials direct,
     // so browsing works exactly as before; connecting the VPN only flips the
     // route inside it — no page ever reloads and no tab can fail to build.
     //
-    // JARB_NO_PROXY=1 is the escape hatch: no local proxy at all (and therefore
-    // no VPN), for anyone whose network stack dislikes a local SOCKS5 hop.
-    let no_proxy = std::env::var_os("JARB_NO_PROXY").is_some();
-    match if no_proxy {
-        Err("JARB_NO_PROXY is set".to_string())
+    // The Network setting decides whether it exists at all:
+    //   system  — no proxy of ours: the webviews use the OS network stack, so
+    //             a system VPN / system proxy / PAC is honoured (needs a
+    //             restart to switch to or from — the endpoint is baked in).
+    //   direct  — the proxy dials out directly and the webviews ignore the OS
+    //             proxy: no VPN of any kind, not even the system's.
+    //   tunnel  — same proxy, but a config from the VPN panel routes this
+    //             browser only.
+    // JARB_NO_PROXY=1 forces the "system" behaviour for one run.
+    let net_mode = app.settings().net_mode();
+    let env_off = std::env::var_os("JARB_NO_PROXY").is_some();
+    let want_proxy = net_mode.uses_local_proxy() && !env_off;
+    match if !want_proxy {
+        Err(if env_off {
+            "JARB_NO_PROXY is set".to_string()
+        } else {
+            "network mode: system internet — no local proxy".to_string()
+        })
     } else {
         vpn.start_local_proxy(vpn_rt.handle())
     } {
@@ -801,41 +809,26 @@ fn main() {
             //
             // Linux/WebKitGTK gets NO webview proxy at all: WebKitGTK cancels
             // every page load as soon as ANY proxy is configured (verified
-            // against both wry's custom proxy settings and libsoup's
-            // http_proxy env var — the load dies before the proxy is even
-            // contacted, with either socks5:// or http://). Handing it a proxy
-            // would leave a Linux user with a browser that cannot open a
-            // single page. So the listener still runs (the VPN engine, its
-            // stats and the dock all work) but the webviews browse direct,
-            // and a connect says so out loud (see `vpn_routes_webviews`).
             // Windows/Chromium gets the SOCKS5 front-end (the proxy resolves
             // hostnames — no DNS leak); Linux/WebKitGTK gets the HTTP one.
-            // Both are proven to serve by Inbound::self_test before we get
-            // here, so pointing a webview at them cannot hang the browser.
-            if vpn_routes_webviews() {
-                let socks = cfg!(windows);
-                let port = if socks { socks_port } else { http_port };
-                set_local_proxy(Some(("127.0.0.1".to_string(), port.to_string(), socks)));
-                app.log(&format!(
-                    "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use {})",
-                    socks_port,
-                    http_port,
-                    if socks { "socks5" } else { "http" }
-                ));
-            } else {
-                set_local_proxy(None);
-                app.log(&format!(
-                    "local proxy listening on 127.0.0.1:{} / {} but NOT used by the webviews \
-                     (JARB_NO_PROXY) — browsing is direct",
-                    socks_port, http_port
-                ));
-            }
+            // Both were just proven to serve by Inbound::self_test, so pointing
+            // a webview at them cannot hang the browser.
+            let socks = cfg!(windows);
+            let port = if socks { socks_port } else { http_port };
+            set_local_proxy(Some(("127.0.0.1".to_string(), port.to_string(), socks)));
+            app.log(&format!(
+                "local proxy: socks5 127.0.0.1:{} · http 127.0.0.1:{} (webviews use {}) · network mode {}",
+                socks_port,
+                http_port,
+                if socks { "socks5" } else { "http" },
+                net_mode.as_str()
+            ));
         }
         Err(e) => {
-            // no proxy at all: every webview is still created with identical
-            // (empty) options, so the browser works — just without the VPN
+            // no proxy of ours: every webview is still created with identical
+            // (empty) options, so the browser works — on the OS network stack
             eprintln!("[jarbrowser] {}", e);
-            app.log(&e);
+            app.log(&format!("{} (network mode {})", e, net_mode.as_str()));
             set_local_proxy(None);
         }
     }
@@ -851,8 +844,10 @@ fn main() {
         apply_pending_launcher_icon(&app);
     }
 
-    // auto-connect the most recent saved config when enabled in settings
-    if app.settings().vpn_auto_connect {
+    // auto-connect the most recent saved config when enabled in settings —
+    // and only in "Browser VPN" mode: in the other two modes a tunnel must not
+    // come up behind the user's back.
+    if app.settings().vpn_auto_connect && net_mode == jbl::NetMode::Tunnel {
         if let Some((_key, raw)) = vpn.configs().into_iter().last() {
             let raw = raw.clone();
             if let Err(e) = vpn.connect(&raw, vpn_rt.handle().clone()) {
@@ -1579,6 +1574,35 @@ fn chrome_msg(
             s.vpn_auto_connect = on;
             app.settings_save(&s);
         }
+        "netmode" => {
+            let want = str_of("v");
+            let Some(mode) = jbl::NetMode::parse(want) else {
+                toast(&w.chrome, "Unknown network mode", false);
+                return;
+            };
+            let prev = app.settings().net_mode();
+            if prev == mode {
+                return;
+            }
+            app.set_net_mode(mode);
+            app.log(&format!("network mode {} -> {}", prev.as_str(), mode.as_str()));
+            if prev.uses_local_proxy() != mode.uses_local_proxy() {
+                // the proxy endpoint is baked into every webview, so this is
+                // the one switch that cannot be applied to the running process
+                toast(
+                    &w.chrome,
+                    "Saved. Restart JarBrowser to apply \u{2014} the proxy is baked into every window.",
+                    true,
+                );
+            } else if mode == jbl::NetMode::Direct {
+                // "No VPN" means no VPN: drop a tunnel that is still up
+                vpn.disconnect();
+                let _ = proxy.send_event(UserEvent::VpnChanged);
+                toast(&w.chrome, "Network: no VPN \u{2014} tunnel disconnected", true);
+            } else {
+                toast(&w.chrome, "Network: browser VPN", true);
+            }
+        }
         "setengine" => {
             let engine = str_of("engine");
             if jbl::ENGINES.iter().any(|(id, _, _)| *id == engine) {
@@ -1740,6 +1764,14 @@ fn chrome_msg(
                 toast(&w.chrome, "Paste a config first", false);
                 return;
             }
+            if app.settings().net_mode() != jbl::NetMode::Tunnel {
+                toast(
+                    &w.chrome,
+                    "Network is not set to \u{201c}Browser VPN\u{201d} \u{2014} change it in Settings.",
+                    false,
+                );
+                return;
+            }
             match vpn.connect(raw, vpn_rt.handle().clone()) {
                 Ok(()) => {
                     if w.is_launcher {
@@ -1779,6 +1811,14 @@ fn chrome_msg(
             let raw = vpn.find_config(str_of("key")).unwrap_or_default();
             if raw.is_empty() {
                 toast(&w.chrome, "Config not found", false);
+                return;
+            }
+            if app.settings().net_mode() != jbl::NetMode::Tunnel {
+                toast(
+                    &w.chrome,
+                    "Network is not set to \u{201c}Browser VPN\u{201d} \u{2014} change it in Settings.",
+                    false,
+                );
                 return;
             }
             match vpn.connect(&raw, vpn_rt.handle().clone()) {
@@ -2667,7 +2707,7 @@ fn tab_msg(
         // re-dispatch through chrome_msg like the other internal pages
         | "vpn" | "vpntoggle" | "vpnclose" | "vpnopen" | "vpnconnect" | "vpndisconnect"
         | "vpndelete" | "vpnconnectsaved" | "vpnsub"
-        | "history" | "clearhistory" | "theme" | "suggest" | "sugsel" | "sugclose" => {
+        | "history" | "clearhistory" | "theme" | "netmode" | "suggest" | "sugsel" | "sugclose" => {
             let (vpn, vpn_rt) = vpn_ctx();
             let proxy = current_proxy();
             if let Some(w) = wins.get_mut(&wid) {

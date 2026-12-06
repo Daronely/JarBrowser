@@ -370,6 +370,23 @@ const cmds = async (p) => (await msgs(p)).map((m) => m.cmd);
   await p.click('[data-cmd=clearcookies]');
   m = await msgs(p);
   check('settings: clear cookies fires on the second click', m.filter((x) => x.cmd === 'clearcookies').length === 1);
+  // the Network card: three modes, exactly one marked, and a click sends it
+  const net = await p.evaluate(() => {
+    const box = document.getElementById('netmode');
+    if (!box) return null;
+    const btns = [...box.querySelectorAll('[data-cmd=netmode]')];
+    return {
+      modes: btns.map((b) => b.getAttribute('data-v')),
+      on: btns.filter((b) => b.classList.contains('on')).map((b) => b.getAttribute('data-v')),
+    };
+  });
+  check('settings: network card offers the three modes', net && JSON.stringify(net.modes) === JSON.stringify(['system', 'direct', 'tunnel']), JSON.stringify(net));
+  check('settings: exactly one network mode is active', net && net.on.length === 1, JSON.stringify(net));
+  await p.click('[data-cmd=netmode][data-v=system]');
+  m = await msgs(p);
+  check('settings: network chip sends netmode', m.some((x) => x.cmd === 'netmode' && x.v === 'system'), JSON.stringify(m.slice(-1)));
+  const after = await p.evaluate(() => [...document.querySelectorAll('[data-cmd=netmode]')].filter((b) => b.classList.contains('on')).map((b) => b.getAttribute('data-v')));
+  check('settings: the clicked mode becomes the active one', after.length === 1 && after[0] === 'system', JSON.stringify(after));
   check('settings: zero console errors', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }

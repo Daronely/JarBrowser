@@ -6,6 +6,49 @@
 
 ---
 
+## v4.10.127 — three ways to reach the internet
+
+**Owner request:** "when I hit VPN it does not connect to my *system* VPN — give
+me a setting with three modes: (1) system internet, so my own VPN is used,
+(2) no VPN like now, (3) the app's VPN for this browser only."
+
+1. **A new Network setting with exactly those three modes**, shared by the
+   launcher and every jar (it lives in the installation's `settings.json` and
+   appears on both settings pages):
+   - **System internet** — the app starts **no proxy of its own**, so the
+     webviews use the OS network stack: a system VPN (TUN), a system proxy and
+     PAC/WPAD are all honoured. This is the mode to pick when your VPN lives
+     outside JarBrowser.
+   - **No VPN** — our local proxy dials out directly and the webviews ignore
+     the OS proxy: no VPN of any kind, not even the system's. (What the app
+     always did.)
+   - **Browser VPN** — a config from the VPN panel routes *this browser only*;
+     the rest of the machine is untouched.
+2. **Switching between "No VPN" and "Browser VPN" is instant** — both use the
+   same local proxy, and only the route inside it changes (no window is ever
+   rebuilt). Switching to or from **System internet** needs a restart, because
+   the proxy endpoint is baked into every window; the app says so in a toast.
+3. **A tunnel can only come up in "Browser VPN" mode.** Connecting from the
+   panel in the other two modes is refused with a clear message instead of
+   silently doing nothing, auto-connect is skipped, and switching *to* "No VPN"
+   disconnects a tunnel that is still up.
+4. `JARB_NO_PROXY=1` still forces the "system" behaviour for a single run.
+
+**Verified on a real window, all three modes:**
+
+| mode | local proxy | proxy traces | page |
+|---|---|---|---|
+| No VPN | up | yes | loads through it (`?cb=direct…` → 200) |
+| Browser VPN | up | yes | loads through it (`?cb=tunnel…` → 200) |
+| System internet | **not started** | none | loads on the OS stack (`?cb=system…` → 200) |
+
+**Quality:** 81 unit + 4 E2E green (new: network-mode parse/default/round-trip),
+clippy 0 warnings on Linux *and* for the Windows target, 101-check UI matrix
+(the Network card must offer the three modes, exactly one active, and a click
+must send `netmode`) + 42-check verify suite green.
+
+---
+
 ## v4.9.127 — the proxy that was never listening (this is why "no internet")
 
 **Reported:** "I have internet — my own browser works — but this browser says
