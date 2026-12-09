@@ -20,7 +20,7 @@
 
 **New in v4.15:** the scrollbars are the app's own instead of Windows', a new jar follows your system theme (and Settings has a *Sync with Windows* chip), the toolbar star saves favorites, and a tab that is loading says so. This release also fixes 55 bugs, two of them security holes in how pages are kept away from your vault. [Release notes](../../releases/latest)
 
-📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
+📞 **+98 999 996 0295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
 
 **English** · [فارسی](#farsi) · [中文](#chinese) · [Русский](#russian)
 
@@ -279,7 +279,7 @@ MIT. Do whatever, no warranty.
 
 **جدید در v4.15:** اسکرول‌بارها دیگه مالِ خودِ برنامه‌ست نه ویندوز، شیشه‌ی جدید با تمِ سیستم بالا میاد (و توی تنظیمات گزینه‌ی «سینک با ویندوز» هست)، ستاره‌ی تولبار صفحه‌های محبوب رو نگه می‌داره، و تبی که داره لود می‌شه نشون می‌ده. این نسخه ۵۵ باگ هم درست کرده که دوتاشون حفره‌ی امنیتی توی فاصله‌گرفتنِ صفحه‌های وب از خزانه‌ی پسورد بودن. [یادداشت ریلیز](../../releases/latest)
 
-📞 **+98 999 960 295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
+📞 **+98 999 996 0295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
 
 [English](#english) · **فارسی** · [中文](#chinese) · [Русский](#russian)
 
@@ -386,7 +386,7 @@ MIT. Do whatever, no warranty.
 
 **v4.15 新增：** 滚动条换成应用自己的样式（不再是 Windows 默认那条）；新建的罐子默认跟随系统主题，设置里多了「Sync with Windows」；工具栏的星标可以收藏页面；标签页加载时会有动画。这一版还修了 55 个 bug，其中两个是网页与密码库之间的安全漏洞。[发布说明](../../releases/latest)
 
-📞 **+98 999 960 295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
+📞 **+98 999 996 0295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
 
 [English](#english) · [فارسی](#farsi) · **中文** · [Русский](#russian)
 
@@ -491,7 +491,7 @@ issue、PR、半成形的点子都欢迎。
 
 **Новое в v4.15:** полосы прокрутки теперь свои, а не виндовые; новая банка по умолчанию следует системной теме (в настройках есть пункт «Sync with Windows»); звёздочка на панели сохраняет страницу в избранное; вкладка показывает, что она грузится. В этой версии также исправлено 55 ошибок, две из них — дыры в защите между веб-страницами и хранилищем паролей. [Заметки о релизе](../../releases/latest)
 
-📞 **+98 999 960 295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки.
+📞 **+98 999 996 0295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки.
 
 [English](#english) · [فارسی](#farsi) · [中文](#chinese) · **Русский**
 
