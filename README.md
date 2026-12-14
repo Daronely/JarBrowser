@@ -1,133 +1,43 @@
-<div align="center">
-
 <a id="english"></a>
 
-# 🫙 JarBrowser
+<h1 align="center">JarBrowser</h1>
 
-<img src="docs/brands/banner-en.jpg" alt="JarBrowser — one executable, many isolated browsers" width="880"/>
+<p align="center">A Rust launcher for independent browser profiles on Windows and Linux.<br />Each jar keeps its own history, favorites and site data.</p>
 
-**One executable, as many isolated browsers as you want, with a VPN built in. No installer, no admin rights.**
+<p align="center"><a href="https://github.com/Daronely/JarBrowser/releases/latest">Download</a> &nbsp; · &nbsp; <a href="#install">Install</a> &nbsp; · &nbsp; <a href="#build-from-source">Build</a> &nbsp; · &nbsp; <a href="#farsi">فارسی</a> &nbsp; · &nbsp; <a href="#chinese">中文</a> &nbsp; · &nbsp; <a href="#russian">Русский</a></p>
 
-[![Release](https://img.shields.io/github/v/release/Daronely/JarBrowser?color=FFB020&label=download)](../../releases/latest)
-[![CI](https://github.com/Daronely/JarBrowser/actions/workflows/build-release.yml/badge.svg)](../../actions/workflows/build-release.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24743692-8A2BE2.svg)](https://doi.org/10.5281/zenodo.24743692)
+<p align="center"><a href="docs/brands/shot-launcher.png"><img src="docs/brands/shot-launcher.png" width="100%" alt="The JarBrowser launcher with four named profiles and a search field" /></a></p>
 
-`Windows` · `Debian / Ubuntu (.deb)` · `Rust + WebView` · `~3 MB exe` · `no telemetry`
+<p align="center"><sub>The launcher groups profiles by name, icon and accent color.</sub></p>
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="Download JarBrowser.exe"/></a>
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Download_for_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="Download the .deb"/></a>
+## Take a first look
 
-**New in v4.15:** the scrollbars are the app's own instead of Windows', a new jar follows your system theme (and Settings has a *Sync with Windows* chip), the toolbar star saves favorites, and a tab that is loading says so. This release also fixes 55 bugs, two of them security holes in how pages are kept away from your vault. [Release notes](../../releases/latest)
+1. [Install JarBrowser](#install) and choose **New jar**. Give it a name and a color you can recognize at a glance.
+2. Open a page and press <kbd>Ctrl</kbd> + <kbd>D</kbd> to save it. Open a second jar and compare the two start pages.
+3. Return to the launcher to find either profile by name.
 
-📞 **+98 999 996 0295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — questions, ideas, jars.
+| Browser window | Favorites |
+| :---: | :---: |
+| ![Browser window](docs/brands/shot-browser-full.png) | ![Favorites](docs/brands/shot-favorites.png) |
 
-**English** · [فارسی](#farsi) · [中文](#chinese) · [Русский](#russian)
+<details>
+<summary><b>Compare start pages and settings</b></summary>
 
-</div>
+| Dark start page | Light start page |
+| :---: | :---: |
+| ![Dark start page](docs/brands/shot-newtab-dark.png) | ![Light start page](docs/brands/shot-newtab.png) |
 
----
+| History | Launcher settings |
+| :---: | :---: |
+| ![History](docs/brands/shot-history.png) | ![Launcher settings](docs/brands/shot-settings-launcher.png) |
 
-## What is this?
+</details>
 
-`JarBrowser.exe` copies itself to make a new browser. Each copy (a *jar*) keeps its own cookies, passwords, history, favorites, icon and color. There is no VM and no container involved, and nothing is installed system-wide: you end up with a folder of exes, each one a separate browser.
+## How jars work
 
-They are all the same program. That idea turned into a philosophy paper, [*The Jar Hypothesis*](https://zenodo.org/records/24743692) (DOI [`10.5281/zenodo.24743692`](https://doi.org/10.5281/zenodo.24743692)). This repository is the working version of the thought experiment.
+On Windows, creating a jar copies the executable and associates the copy with a profile directory. The application uses the system WebView. Profiles share the operating system and are intended for organization. Use an appropriate OS isolation boundary for untrusted workloads.
 
-## 60-second tour
-
-<table>
-<tr><td width="440">
-
-**The launcher**<br/>
-<sub>Every jar on one shelf, searchable, each with its own color and icon. Double-click to open. "New jar" is `fs::copy(self)` plus a marker at the end of the file.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-launcher.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**A real browser in every jar**<br/>
-<sub>Tabs with site favicons, an address bar that decides between a URL and a search, a password vault, favorites, and a window with no OS title bar: the min / max / close buttons sit level with the tabs.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-browser-full.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**Favorites**<br/>
-<sub>The star in the toolbar (or `Ctrl+D`) keeps the page. Starred pages show up on the start page, and the Favorites page lists them with a search box.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-favorites.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**VPN that behaves like an extension**<br/>
-<sub>The bolt (or `Ctrl+P`) docks a panel at the bottom: pick a config, connect, watch the numbers. It is not a tab, so the page you were reading stays where it was.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-vpn-dock.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**The launcher's VPN manager**<br/>
-<sub>WireGuard, VLESS, Trojan and SOCKS5 tunnels run inside the app and route only JarBrowser windows. Configs, auto-connect, live stats.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-vpn-launcher.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**Subscriptions in one paste**<br/>
-<sub>Drop a subscription URL into the VPN section. It is fetched (through the tunnel when one is up), decoded, and every config it can read is imported. Importing again refreshes the list.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-subscription.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**History per jar**<br/>
-<sub>`Ctrl+H` opens this jar's history: grouped by day, searchable, one click to go back. Jars do not share it.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-history.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**Light, dark, or whatever Windows is doing**<br/>
-<sub>Settings → Appearance has three chips. A new jar starts on *Sync with Windows* and switches with the system theme; web pages keep their own colors.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-newtab-dark.png" width="440"/>
-
-</td></tr>
-<tr><td width="440">
-
-**Settings that change something**<br/>
-<sub>Browsers folder, downloads folder, default search engine, network mode: shared by every jar of the installation.</sub>
-
-</td><td>
-
-<img src="docs/brands/shot-settings-launcher.png" width="440"/>
-
-</td></tr>
-</table>
+[Release notes](https://github.com/Daronely/JarBrowser/releases) · [Project history](history.md) · [License](LICENSE) · [Contact](https://t.me/daronelydev)
 
 ## Who is it for?
 
@@ -168,7 +78,7 @@ They are all the same program. That idea turned into a philosophy paper, [*The J
 
 | OS | How |
 |---|---|
-| **Windows** | Download **`JarBrowser.exe`** from [Releases](../../releases/latest), put it anywhere, run it. That is the whole install. *(Needs the WebView2 Runtime, which ships with Windows 10/11.)* |
+| **Windows** | Download **`JarBrowser.exe`** from [Releases](https://github.com/Daronely/JarBrowser/releases/latest), put it anywhere, run it. That is the whole install. *(Needs the WebView2 Runtime, which ships with Windows 10/11.)* |
 | **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.15.187-1_amd64.deb` |
 
 The first run creates the data root (`C:\JarBrowser` on Windows, `~/.local/share/jarbrowser` on Linux):
@@ -244,7 +154,7 @@ cargo build --release
 cargo test
 ```
 
-Rust 1.87+. Every tag runs the [build-release workflow](../../actions/workflows/build-release.yml), which attaches the Windows exe and the `.deb` to the release. The suite is 88 unit tests, 4 end-to-end tests, and 173 headless UI checks, green on both platforms.
+Rust 1.87+. Every tag runs the [build-release workflow](https://github.com/Daronely/JarBrowser/actions/workflows/build-release.yml), which attaches the Windows exe and the `.deb` to the release. The suite is 88 unit tests, 4 end-to-end tests, and 173 headless UI checks, green on both platforms.
 
 **Dev loop:** `scripts/ui_matrix.mjs` and `scripts/ui_verify.mjs` (headless UI checks) · `scripts/screenshots.mjs` + `scripts/screenshots.py` (regenerate the tour images) · `scripts/run_ui.sh` + `scripts/test_window_linux.sh` (drive the real window under Xvfb).
 
@@ -268,16 +178,16 @@ MIT. Do whatever, no warranty.
 <div dir="rtl" align="center">
 
 <a id="farsi"></a>
-<img src="docs/brands/banner-fa.jpg" alt="جَربِرَوزِر — یک فایل، بی‌نهایت مرورگر" width="880"/>
+<img src="docs/brands/shot-launcher.png" width="880" alt="JarBrowser" />
 
 # جَربِرَوزِر
 
 **یک فایل اجرایی، هر چند تا مرورگرِ ایزوله که بخوای، با وی‌پی‌ان داخلی. بدون نصب، بدون دسترسی ادمین.**
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_ویندوز-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="دانلود JarBrowser.exe"/></a>
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_لینوکس-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="دانلود deb"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_ویندوز-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="دانلود JarBrowser.exe"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_دانلود_لینوکس-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="دانلود deb"/></a>
 
-**جدید در v4.15:** اسکرول‌بارها دیگه مالِ خودِ برنامه‌ست نه ویندوز، شیشه‌ی جدید با تمِ سیستم بالا میاد (و توی تنظیمات گزینه‌ی «سینک با ویندوز» هست)، ستاره‌ی تولبار صفحه‌های محبوب رو نگه می‌داره، و تبی که داره لود می‌شه نشون می‌ده. این نسخه ۵۵ باگ هم درست کرده که دوتاشون حفره‌ی امنیتی توی فاصله‌گرفتنِ صفحه‌های وب از خزانه‌ی پسورد بودن. [یادداشت ریلیز](../../releases/latest)
+**جدید در v4.15:** اسکرول‌بارها دیگه مالِ خودِ برنامه‌ست نه ویندوز، شیشه‌ی جدید با تمِ سیستم بالا میاد (و توی تنظیمات گزینه‌ی «سینک با ویندوز» هست)، ستاره‌ی تولبار صفحه‌های محبوب رو نگه می‌داره، و تبی که داره لود می‌شه نشون می‌ده. این نسخه ۵۵ باگ هم درست کرده که دوتاشون حفره‌ی امنیتی توی فاصله‌گرفتنِ صفحه‌های وب از خزانه‌ی پسورد بودن. [یادداشت ریلیز](https://github.com/Daronely/JarBrowser/releases/latest)
 
 📞 **+98 999 996 0295** · ✈️ تلگرام: **[@daronelydev](https://t.me/daronelydev)** — سؤال، ایده، شیشه.
 
@@ -335,7 +245,7 @@ MIT. Do whatever, no warranty.
 
 | سیستم | روش |
 |---|---|
-| **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](../../releases/latest) بگیر، هر جا خواستی بذار و اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل هست.)* |
+| **ویندوز** | `JarBrowser.exe` رو از [ریلیزها](https://github.com/Daronely/JarBrowser/releases/latest) بگیر، هر جا خواستی بذار و اجرا کن. همین و تمام. *(نیاز به WebView2 Runtime — روی وین ۱۰/۱۱ از قبل هست.)* |
 | **دبیان / اوبونتو / مینت** | `sudo apt install ./jarbrowser_4.15.187-1_amd64.deb` |
 
 > اولین اجرا ریشه‌ی داده رو می‌سازه (`C:\JarBrowser` در ویندوز / `~/.local/share/jarbrowser` در لینوکس). exe رو هرجا ببری، مرورگر داده‌ش رو از ریشه‌ی ثابت می‌خونه. پاک کردن یه شیشه از لانچر، exe و پوشه‌ی پروفایلش رو با هم حذف می‌کنه.
@@ -368,23 +278,23 @@ MIT. Do whatever, no warranty.
 <div dir="rtl" align="center">
 <sub>اگه یه شیشه‌ای لبخند رو لبات آورد، به ریپو ستاره بده. 🫙</sub>
 </div>
+</div>
 
----
 ---
 
 <div align="center">
 
 <a id="chinese"></a>
-<img src="docs/brands/banner-zh.jpg" alt="JarBrowser — 一个可执行文件 · 无数浏览器" width="720"/>
+<img src="docs/brands/shot-launcher.png" width="880" alt="JarBrowser" />
 
 # 罐子浏览器
 
 **一个可执行文件，想开多少个隔离浏览器就开多少个，内置 VPN。免安装、免管理员权限。**
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_下载_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="下载 JarBrowser.exe"/></a>
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_下载_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="下载 deb"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_下载_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="下载 JarBrowser.exe"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_下载_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="下载 deb"/></a>
 
-**v4.15 新增：** 滚动条换成应用自己的样式（不再是 Windows 默认那条）；新建的罐子默认跟随系统主题，设置里多了「Sync with Windows」；工具栏的星标可以收藏页面；标签页加载时会有动画。这一版还修了 55 个 bug，其中两个是网页与密码库之间的安全漏洞。[发布说明](../../releases/latest)
+**v4.15 新增：** 滚动条换成应用自己的样式（不再是 Windows 默认那条）；新建的罐子默认跟随系统主题，设置里多了「Sync with Windows」；工具栏的星标可以收藏页面；标签页加载时会有动画。这一版还修了 55 个 bug，其中两个是网页与密码库之间的安全漏洞。[发布说明](https://github.com/Daronely/JarBrowser/releases/latest)
 
 📞 **+98 999 996 0295** · ✈️ Telegram：**[@daronelydev](https://t.me/daronelydev)** — 问题、想法、罐子，欢迎来聊。
 
@@ -440,7 +350,7 @@ MIT. Do whatever, no warranty.
 
 | 系统 | 方式 |
 |---|---|
-| **Windows** | 从 [Releases](../../releases/latest) 下载 **`JarBrowser.exe`**，放任意位置直接运行，即装即用。*（需要 WebView2 Runtime，Win 10/11 已预装。）* |
+| **Windows** | 从 [Releases](https://github.com/Daronely/JarBrowser/releases/latest) 下载 **`JarBrowser.exe`**，放任意位置直接运行，即装即用。*（需要 WebView2 Runtime，Win 10/11 已预装。）* |
 | **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.15.187-1_amd64.deb` |
 
 > 首次运行建立数据根目录（Windows: `C:\JarBrowser`；Linux: `~/.local/share/jarbrowser`）。exe 放哪里都行，浏览器永远从固定根目录读数据。从启动器删除一个罐子，会连 exe 和它的 profile 一起删掉。
@@ -480,16 +390,16 @@ issue、PR、半成形的点子都欢迎。
 <div align="center">
 
 <a id="russian"></a>
-<img src="docs/brands/banner-ru.jpg" alt="JarBrowser — Один файл. Много браузеров." width="720"/>
+<img src="docs/brands/shot-launcher.png" width="880" alt="JarBrowser" />
 
 # JarBrowser
 
 **Один бинарник, сколько угодно изолированных браузеров и встроенный VPN. Без установки и прав администратора.**
 
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="Скачать JarBrowser.exe"/></a>
-<a href="../../releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="Скачать deb"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_Windows-JarBrowser.exe-FFB020?style=for-the-badge&logo=windows&logoColor=black" alt="Скачать JarBrowser.exe"/></a>
+<a href="https://github.com/Daronely/JarBrowser/releases/latest"><img src="https://img.shields.io/badge/⬇_Скачать_Linux-.deb_/_Debian_12+-2b313a?style=for-the-badge&logo=linux&logoColor=white" alt="Скачать deb"/></a>
 
-**Новое в v4.15:** полосы прокрутки теперь свои, а не виндовые; новая банка по умолчанию следует системной теме (в настройках есть пункт «Sync with Windows»); звёздочка на панели сохраняет страницу в избранное; вкладка показывает, что она грузится. В этой версии также исправлено 55 ошибок, две из них — дыры в защите между веб-страницами и хранилищем паролей. [Заметки о релизе](../../releases/latest)
+**Новое в v4.15:** полосы прокрутки теперь свои, а не виндовые; новая банка по умолчанию следует системной теме (в настройках есть пункт «Sync with Windows»); звёздочка на панели сохраняет страницу в избранное; вкладка показывает, что она грузится. В этой версии также исправлено 55 ошибок, две из них — дыры в защите между веб-страницами и хранилищем паролей. [Заметки о релизе](https://github.com/Daronely/JarBrowser/releases/latest)
 
 📞 **+98 999 996 0295** · ✈️ Telegram: **[@daronelydev](https://t.me/daronelydev)** — вопросы, идеи, банки.
 
@@ -545,7 +455,7 @@ issue、PR、半成形的点子都欢迎。
 
 | ОС | Как |
 |---|---|
-| **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](../../releases/latest), положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
+| **Windows** | Скачайте **`JarBrowser.exe`** из [Releases](https://github.com/Daronely/JarBrowser/releases/latest), положите куда угодно и запустите. Это вся установка. *(Нужен WebView2 Runtime — на Win 10/11 уже стоит.)* |
 | **Debian / Ubuntu / Mint** | `sudo apt install ./jarbrowser_4.15.187-1_amd64.deb` |
 
 > Первый запуск создаёт корень данных (`C:\JarBrowser` на Windows / `~/.local/share/jarbrowser` на Linux). exe можно переносить куда угодно — браузер всегда читает данные из фиксированного корня. Удаление банки из лаунчера убирает и exe, и её папку профиля.
@@ -582,5 +492,5 @@ Issues, PR и полуидеи — всё welcome.
 ---
 
 <div align="center">
-<sub>🫙 JarBrowser v4.15.187 · <a href="../../releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
+<sub>🫙 JarBrowser v4.15.187 · <a href="https://github.com/Daronely/JarBrowser/releases">Releases</a> · <a href="AI_PROMPT.md">AI_PROMPT.md</a> · <a href="history.md">history.md</a> · paper: <a href="https://doi.org/10.5281/zenodo.24743692">10.5281/zenodo.24743692</a></sub>
 </div>
